@@ -10,6 +10,7 @@ Kullanim:
     python3 voice_crane.py           # SUREKLI dinleme (VAD) + wake word: "Toros, kırmızı kasayı depoya taşı"
     python3 voice_crane.py --ptt     # bas-konus (Enter -> konus -> Enter), wake word gerekmez
     python3 voice_crane.py --text    # mikrofonsuz: cumleyi klavyeden yaz (yedek demo modu)
+    python3 voice_crane.py --latency-log out.csv   # her komutun asama asama gecikmesi (rapor: report.py out.csv)
 
 Yuk hareketi (tasi/al/birak) SESLI ONAY ister: "Kırmızı kasa depo alanına taşınacak. Onaylıyor musun?"
 -> "evet" (calisir) / "hayır" ya da 5 sn sessizlik (iptal) / "dur" (acil durdurma). --no-confirm ile kapatilir.
@@ -32,6 +33,7 @@ import numpy as np
 import yaml
 
 from crane_commands import parse, parse_answer
+from latency import LatencyLog, NullLog
 from tts import Speaker
 
 CRANE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +44,12 @@ NMT_OPERATIONAL = 5
 ACK_TIMEOUT = 3.0          # yogun CPU'da (Gazebo + Whisper) vincin cevabi 1 sn'yi gecebilir
 # Whisper tum cekirdekleri kullanmasin: Gazebo ve vinc kontrolcusune islemci kalsin
 WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", max(2, (os.cpu_count() or 4) // 2)))
+# Whisper + segmenter ayarlari. Once/sonra olcumu icin ikisi de durur: --asr-profile baseline|fast
+ASR_PROFILES = {
+    "baseline": {"whisper": {"beam_size": 5, "vad_filter": True}, "min_silence_ms": 600},
+}
+ASR_PROFILE = "baseline"
+LAT = NullLog()            # --latency-log verilince LatencyLog olur
 
 CONFIRM_SEC = 5.0
 NEEDS_CONFIRM = {"MOVE", "PICK", "PLACE"}           # yuk hareketi onay ister; HOME ve ESTOP istemez
@@ -93,11 +101,16 @@ class VoiceECU:
             return
         if msg.name == "CRANE_ACK":
             d = msg.decode(frame.data)
+            if int(d["Counter"]) == self.counter:
+                LAT.mark("t_ack")
+                LAT.set(ack=str(d["Result"]))
             self.acks[int(d["Counter"])] = str(d["Result"])
             self.ack_event.set()
         elif msg.name == "CRANE_STATUS":
             d = msg.decode(frame.data)
             status = (str(d["State"]), str(d["AttachedLoad"]))
+            if status[0] == "BUSY" and LAT.get("t_can_tx"):
+                LAT.mark("t_motion")
             reason = str(d.get("StopReason", "NONE"))
             if status != self.last_status:              # sadece degisince yaz
                 prev = self.last_status
@@ -116,12 +129,14 @@ class VoiceECU:
         self.counter = (self.counter + 1) % 256
         if cmd == "ESTOP":
             self.send("ESTOP", {"Source": 1, "Counter": self.counter})
+            LAT.mark("t_can_tx")
             return "ESTOP"
         self.ack_event.clear()
         self.send("CRANE_CMD", {"CmdType": cmd,
                                 "LoadId": self.load_ids.get(result.get("load"), 0),
                                 "AreaId": self.area_ids.get(result.get("area"), 0),
                                 "Counter": self.counter})
+        LAT.mark("t_can_tx")
         deadline = time.monotonic() + timeout
         while self.counter not in self.acks and time.monotonic() < deadline:
             self.ack_event.wait(0.05)
@@ -190,10 +205,12 @@ def estop(ecu, speak):
     speak("Durduruldu.")
 
 
-def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC):
+def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC, timing=lambda: {}):
     """Surekli dinleme icin onay fonksiyonu: soruyu sor, cevabi wake word'suz bekle.
-    utt: konusma ureteci (sessizlikte None verir). Doner: yes | no | stop | timeout."""
+    utt: konusma ureteci (sessizlikte None verir). timing(): son konusmanin zaman damgalari.
+    Doner: yes | no | stop | timeout."""
     def confirm(question):
+        LAT.mark("t_confirm_ask")
         speak(question)
         deadline, retried = time.monotonic() + timeout, False
         for audio in utt:
@@ -201,7 +218,10 @@ def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC):
                 if time.monotonic() > deadline:
                     return "timeout"
                 continue
-            ans = parse_answer(transcribe(audio))
+            LAT.mark("t_answer_end", timing().get("t_speech_end"), only_first=False)
+            text = transcribe(audio)
+            LAT.mark("t_answer_asr", only_first=False)
+            ans = parse_answer(text)
             if ans:
                 return ans
             if retried:
@@ -221,6 +241,7 @@ def handle(ecu, text, gate=None, confirm=None, speak=None):
     r = parse(text)
     if gate is not None:                       # surekli dinleme: wake word kapisi
         status, rest = gate.check(text, is_stop=(r["cmd"] == "ESTOP"))
+        LAT.set(status=status)
         if status == "no_wake":
             print("  · wake word yok -> yok sayıldı")
             return
@@ -230,6 +251,8 @@ def handle(ecu, text, gate=None, confirm=None, speak=None):
             return
         if status == "ok":
             r = parse(rest)
+    LAT.mark("t_parse")
+    LAT.set(cmd=" ".join(str(v) for v in (r["cmd"], r.get("load"), r.get("area")) if v) or "NONE")
     if r["cmd"] == "ESTOP":
         estop(ecu, speak)
         return
@@ -264,7 +287,30 @@ def handle(ecu, text, gate=None, confirm=None, speak=None):
         speak(SONUC_SESLI.get(code, "Komut reddedildi."))
 
 
+def make_transcriber(wake="toros", profile=None, verbose=True):
+    """Whisper modelini yukler. Doner: transcribe(ses) -> metin."""
+    from faster_whisper import WhisperModel
+    sys.path.insert(0, REPO_DIR)
+    from voice_node import MODEL, DEVICE, COMPUTE, SR
+    opts = ASR_PROFILES[profile or ASR_PROFILE]["whisper"]
+    prompt = (f"{wake}, kırmızı kasayı depoya taşı, mavi kasa, beyaz kasa, beton blok, stok, depo, "
+              "atölye, sevkiyat, al, bırak, koy, götür, vinci topla, dur, evet, hayır, iptal, onaylıyorum")
+    print(f"Model yükleniyor: {MODEL} ({WHISPER_THREADS} çekirdek; değiştirmek için WHISPER_THREADS=...) {opts}")
+    model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
+    model.transcribe(np.zeros(SR, dtype=np.float32), language="tr")
+
+    def transcribe(audio):
+        t = time.time()
+        segs, _ = model.transcribe(audio, language="tr", initial_prompt=prompt, **opts)
+        text = " ".join(s.text.strip() for s in segs)
+        if verbose:
+            print(f"  duyulan: '{text}'  ({len(audio) / SR:.1f} sn ses, {(time.time() - t) * 1000:.0f} ms)")
+        return text
+    return transcribe
+
+
 def main():
+    global LAT
     ap = argparse.ArgumentParser()
     ap.add_argument("--text", action="store_true", help="mikrofon yerine klavyeden cumle")
     ap.add_argument("--ptt", action="store_true", help="bas-konus (Enter) modu, wake word yok")
@@ -272,7 +318,13 @@ def main():
     ap.add_argument("--no-confirm", action="store_true", help="yuk hareketlerinde onay sorma")
     ap.add_argument("--no-tts", action="store_true", help="sesli cevap verme, sadece ekrana yaz")
     ap.add_argument("--voice", default="tr_TR-dfki-medium", help="Piper ses modeli (crane/voices/<ad>.onnx)")
+    ap.add_argument("--latency-log", metavar="CSV", help="her konusmanin asama asama gecikmesini CSV'ye ekle")
+    ap.add_argument("--asr-profile", default=ASR_PROFILE, choices=sorted(ASR_PROFILES),
+                    help="Whisper/segmenter ayar seti (once/sonra olcumu icin)")
     args = ap.parse_args()
+    if args.latency_log:
+        LAT = LatencyLog(args.latency_log)
+        print(f"Gecikme kaydı: {args.latency_log}")
     speaker = Speaker(voice=args.voice, enabled=not args.no_tts)
 
     ecu = VoiceECU()
@@ -294,22 +346,11 @@ def main():
             pass
         finally:
             ecu.close()
+            LAT.close()
         return
 
-    from faster_whisper import WhisperModel
-    from voice_node import MODEL, DEVICE, COMPUTE, SR, record_push_to_talk
-    prompt = (f"{args.wake}, kırmızı kasayı depoya taşı, mavi kasa, beyaz kasa, beton blok, stok, depo, "
-              "atölye, sevkiyat, al, bırak, koy, götür, vinci topla, dur, evet, hayır, iptal, onaylıyorum")
-    print(f"Model yükleniyor: {MODEL} ({WHISPER_THREADS} çekirdek; değiştirmek için WHISPER_THREADS=...)")
-    model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
-    model.transcribe(np.zeros(SR, dtype=np.float32), language="tr")
-
-    def transcribe(audio):
-        t = time.time()
-        segs, _ = model.transcribe(audio, language="tr", initial_prompt=prompt, beam_size=5, vad_filter=True)
-        text = " ".join(s.text.strip() for s in segs)
-        print(f"  duyulan: '{text}'  ({len(audio) / SR:.1f} sn ses, {(time.time() - t) * 1000:.0f} ms)")
-        return text
+    from voice_node import record_push_to_talk
+    transcribe = make_transcriber(args.wake, args.asr_profile)
 
     try:
         if args.ptt:
@@ -327,13 +368,13 @@ def main():
                 handle(ecu, transcribe(record_push_to_talk()),
                        confirm=None if args.no_confirm else confirm_ptt, speak=speaker.say)
         else:
-            from audio_listener import SpeechListener, WakeGate
+            from audio_listener import SR, SpeechListener, WakeGate
             gate = WakeGate([args.wake])
-            listener = SpeechListener()
+            listener = SpeechListener(min_silence_ms=ASR_PROFILES[args.asr_profile]["min_silence_ms"])
             speaker.listener = listener                 # konusurken mikrofonu durdur
             utt = listener.utterances(idle=True)        # konusma yokken None verir (zaman asimi icin)
 
-            confirm_voice = make_voice_confirm(utt, transcribe, speaker.say)
+            confirm_voice = make_voice_confirm(utt, transcribe, speaker.say, timing=lambda: listener.last_timing)
             print(f"Hazır (sürekli dinleme). Komutlar '{args.wake}' ile başlar: "
                   f"'{args.wake.capitalize()}, kırmızı kasayı depoya taşı'. 'Dur' her zaman geçer.")
             for audio in utt:
@@ -341,12 +382,16 @@ def main():
                     say_events(ecu, speaker.say)
                     continue
                 print("\n  ▶ konuşma algılandı")
-                handle(ecu, transcribe(audio), gate,
-                       confirm=None if args.no_confirm else confirm_voice, speak=speaker.say)
+                LAT.begin(listener.last_timing, source="mic", audio_sec=round(len(audio) / SR, 2))
+                text = transcribe(audio)
+                LAT.mark("t_asr")
+                LAT.set(text=text)
+                handle(ecu, text, gate, confirm=None if args.no_confirm else confirm_voice, speak=speaker.say)
     except (KeyboardInterrupt, EOFError):
         pass
     finally:
         ecu.close()
+        LAT.close()
 
 
 if __name__ == "__main__":

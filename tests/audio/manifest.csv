@@ -1,0 +1,32 @@
+file,kind,expected,text
+syn_move_kirmizi_depo.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+syn_move_kirmizi_depo_makine.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+syn_move_mavi_sevkiyat.wav,command,MOVE mavi_kasa sevkiyat,"Toros, mavi kasayı sevkiyata götür."
+syn_move_beyaz_stok.wav,command,MOVE beyaz_kasa stok,"Toros, beyaz kasayı stoka taşı."
+syn_pick_beton.wav,command,PICK beton_blok,"Toros, beton bloğu al."
+syn_pick_beton_makine.wav,command,PICK beton_blok,"Toros, beton bloğu al."
+syn_place_atolye.wav,command,PLACE atolye,"Toros, atölyeye bırak."
+syn_home.wav,command,HOME,"Toros, vinci topla."
+syn_slow_move.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+syn_pause450_move.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+syn_pause350_move.wav,command,MOVE mavi_kasa atolye,"Toros, mavi kasayı atölyeye taşı."
+syn_pause300_wake.wav,command,PICK beton_blok,"Toros, beton bloğu al."
+syn_stop_dur.wav,command,ESTOP,Dur!
+syn_stop_dur_makine.wav,command,ESTOP,Dur!
+syn_stop_durdur.wav,command,ESTOP,Dur dur!
+syn_stop_vinc_dur.wav,command,ESTOP,Vinç dur.
+syn_stop_toros_dur.wav,command,ESTOP,"Toros, dur."
+syn_wake_only.wav,command,ARMED,Toros.
+syn_wake_only_makine.wav,command,ARMED,Toros.
+syn_wake_then_cmd.wav,command,MOVE kirmizi_kasa depo,Toros. Kırmızı kasayı depoya taşı.
+syn_neg_sakin.wav,command,NONE,"Toros, sakın kırmızı kasayı taşıma."
+syn_no_wake.wav,command,NONE,Kırmızı kasayı depoya taşı.
+syn_two_loads.wav,command,NONE,"Toros, kırmızı kasayı ve mavi kasayı depoya taşı."
+syn_question.wav,command,NONE,"Toros, kırmızı kasa nerede?"
+syn_chatter.wav,command,NONE,Bugün hava çok güzel.
+syn_ans_evet.wav,answer,yes,Evet.
+syn_ans_evet_makine.wav,answer,yes,Evet.
+syn_ans_hayir.wav,answer,no,Hayır.
+syn_ans_onayliyorum.wav,answer,yes,Onaylıyorum.
+syn_ans_iptal.wav,answer,no,İptal.
+syn_ans_dur.wav,answer,stop,Dur!

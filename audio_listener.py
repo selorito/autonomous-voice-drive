@@ -78,6 +78,7 @@ class Segmenter:
         self.max_chunks = int(max_speech_s * 1000 / ms)
         self.pre_roll = deque(maxlen=int(pre_roll_ms / ms))
         self.vad = StreamingVAD()
+        self.last_timing = {}            # son teslim edilen konusmanin zaman damgalari (gecikme olcumu)
         self._reset()
 
     def _reset(self):
@@ -85,9 +86,13 @@ class Segmenter:
         self.buf = []
         self.speech_chunks = 0
         self.silence = 0
+        self.t_start = self.t_last_speech = None
 
-    def push(self, chunk):
-        """Bir 512'lik parca ver. Bir konusma bittiyse sesini dondurur, yoksa None."""
+    def push(self, chunk, t=None):
+        """Bir 512'lik parca ver. Bir konusma bittiyse sesini dondurur, yoksa None.
+        t: parcanin geldigi an (time.monotonic). Konusma teslim edilince self.last_timing dolar:
+        t_speech_end = son konusmali parcanin geldigi an, t_segment = konusmanin teslim edildigi an."""
+        t = time.monotonic() if t is None else t
         p = self.vad(chunk)
         if not self.speaking:
             self.pre_roll.append(chunk)
@@ -96,12 +101,14 @@ class Segmenter:
                 self.buf = list(self.pre_roll)
                 self.pre_roll.clear()
                 self.speech_chunks, self.silence = 1, 0
+                self.t_start = self.t_last_speech = t
             return None
 
         self.buf.append(chunk)
         if p >= self.neg_threshold:
             self.speech_chunks += 1
             self.silence = 0
+            self.t_last_speech = t
         else:
             self.silence += 1
 
@@ -111,6 +118,9 @@ class Segmenter:
             return None
         audio = np.concatenate(self.buf[: len(self.buf) - max(0, self.silence - 3)])   # sondaki sessizligi kirp
         keep = self.speech_chunks >= self.min_speech
+        if keep:
+            self.last_timing = {"t_speech_start": self.t_start, "t_speech_end": self.t_last_speech,
+                                "t_segment": time.monotonic()}
         self._reset()
         return audio if keep else None
 
@@ -125,24 +135,34 @@ class SpeechListener:
 
     def _callback(self, indata, frames, t, status):
         if not self.paused:
-            self.q.put(indata[:, 0].copy())
+            self.q.put((indata[:, 0].copy(), time.monotonic()))
 
-    def utterances(self, idle=False):
+    @property
+    def last_timing(self):
+        """Son verilen konusmanin zaman damgalari: t_speech_start, t_speech_end, t_segment."""
+        return self.segmenter.last_timing
+
+    def utterances(self, idle=False, stream=None):
         """Konusmalari verir. idle=True ise konusma yokken ~0.1 sn'de bir None verir
-        (cagiran taraf zaman asimi kontrol edebilsin, orn. onay beklerken)."""
-        import sounddevice as sd
-        with sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=CHUNK,
-                            callback=self._callback):
+        (cagiran taraf zaman asimi kontrol edebilsin, orn. onay beklerken).
+        stream: mikrofon yerine baska kaynak (orn. FileStream); bitince (stream.done) uretec de biter."""
+        if stream is None:
+            import sounddevice as sd
+            stream = sd.InputStream(samplerate=SR, channels=1, dtype="float32", blocksize=CHUNK,
+                                    callback=self._callback)
+        with stream:
             while True:
                 try:
-                    chunk = self.q.get(timeout=0.1)
+                    chunk, t = self.q.get(timeout=0.1)
                 except queue.Empty:
+                    if getattr(stream, "done", False):
+                        return
                     if idle:
                         yield None
                     continue
                 if len(chunk) != CHUNK:
                     continue
-                audio = self.segmenter.push(chunk)
+                audio = self.segmenter.push(chunk, t)
                 if audio is not None:
                     yield audio
 
@@ -157,6 +177,40 @@ class SpeechListener:
         self.segmenter._reset()
         self.segmenter.pre_roll.clear()
         self.segmenter.vad.reset()
+
+
+class FileStream:
+    """Mikrofon yerine ses dizisi: parcalari GERCEK ZAMANLI hizda (32 ms'de bir) listener'a verir.
+    Gecikme olcumu icin: tum zincir (VAD, Whisper, parse, CAN) gercek mikrofondaki gibi calisir.
+
+        listener = SpeechListener()
+        for audio in listener.utterances(stream=FileStream(listener, wav_16k)): ...
+    """
+
+    def __init__(self, listener, audio, realtime=True):
+        self.listener, self.audio, self.realtime = listener, audio.astype(np.float32), realtime
+        self.done = False
+        self._stop = False
+
+    def _run(self):
+        t0 = time.monotonic()
+        for i in range(len(self.audio) // CHUNK):
+            if self._stop:
+                break
+            if self.realtime:                      # parca, sonu "kaydedildigi" anda gelir
+                time.sleep(max(0.0, t0 + (i + 1) * CHUNK / SR - time.monotonic()))
+            self.listener._callback(self.audio[i * CHUNK:(i + 1) * CHUNK, None], CHUNK, None, None)
+        self.done = True
+
+    def __enter__(self):
+        import threading
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop = True
+        self.thread.join()
 
 
 def utterances_from_array(audio, **segmenter_kwargs):
