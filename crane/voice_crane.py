@@ -45,10 +45,20 @@ ACK_TIMEOUT = 3.0          # yogun CPU'da (Gazebo + Whisper) vincin cevabi 1 sn'
 # Whisper tum cekirdekleri kullanmasin: Gazebo ve vinc kontrolcusune islemci kalsin
 WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", max(2, (os.cpu_count() or 4) // 2)))
 # Whisper + segmenter ayarlari. Once/sonra olcumu icin ikisi de durur: --asr-profile baseline|fast
+#   fast: greedy, Silero ikinci kez calismaz, sicaklik geri dususu yok (temperature=0). Geri dusus, "iptal iptal ..."
+#         gibi tekrara giren cozumu 5 kez daha (beam 5 ile) yeniden ceviriyordu -> tek komut 20-30 sn surebiliyordu.
+#         min_silence 500: 450 ms'lik cumle ici duraksama bolunmuyor (tests/audio syn_pause450), 400'de bolunuyor.
+#         process: Whisper ayri surecte -> ses callback'i ve VAD ile GIL icin yarismaz.
 ASR_PROFILES = {
-    "baseline": {"whisper": {"beam_size": 5, "vad_filter": True}, "min_silence_ms": 600},
+    "baseline": {"whisper": {"beam_size": 5, "vad_filter": True}, "min_silence_ms": 600, "process": False},
+    "fast": {"whisper": {"beam_size": 1, "vad_filter": False, "without_timestamps": True,
+                         "condition_on_previous_text": False, "temperature": 0.0},
+             "min_silence_ms": 500, "process": True},
 }
-ASR_PROFILE = "baseline"
+#   early: fast + spekulatif ASR. 200 ms sessizlikte ses Whisper surecine gider; konusma 500 ms'ye kadar
+#          yeniden baslamazsa teslim edilen ses aynidir ve hazir sonuc kullanilir (dogruluk degismez, ~300 ms kazanc).
+ASR_PROFILES["early"] = {**ASR_PROFILES["fast"], "early_silence_ms": 200}
+ASR_PROFILE = "early"
 LAT = NullLog()            # --latency-log verilince LatencyLog olur
 
 CONFIRM_SEC = 5.0
@@ -287,26 +297,83 @@ def handle(ecu, text, gate=None, confirm=None, speak=None):
         speak(SONUC_SESLI.get(code, "Komut reddedildi."))
 
 
-def make_transcriber(wake="toros", profile=None, verbose=True):
-    """Whisper modelini yukler. Doner: transcribe(ses) -> metin."""
+def _load_whisper(wake, opts):
+    """Whisper'i yukler. Doner: ses -> metin fonksiyonu."""
     from faster_whisper import WhisperModel
     sys.path.insert(0, REPO_DIR)
     from voice_node import MODEL, DEVICE, COMPUTE, SR
-    opts = ASR_PROFILES[profile or ASR_PROFILE]["whisper"]
     prompt = (f"{wake}, kırmızı kasayı depoya taşı, mavi kasa, beyaz kasa, beton blok, stok, depo, "
               "atölye, sevkiyat, al, bırak, koy, götür, vinci topla, dur, evet, hayır, iptal, onaylıyorum")
-    print(f"Model yükleniyor: {MODEL} ({WHISPER_THREADS} çekirdek; değiştirmek için WHISPER_THREADS=...) {opts}")
     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
     model.transcribe(np.zeros(SR, dtype=np.float32), language="tr")
 
+    def run(audio):
+        segs, _ = model.transcribe(audio, language="tr", initial_prompt=prompt, **opts)
+        return " ".join(s.text.strip() for s in segs)
+    return run
+
+
+def _whisper_worker(conn, wake, opts):
+    """Ayri surec: ses al -> metin gonder."""
+    run = _load_whisper(wake, opts)
+    conn.send("ready")
+    while True:
+        audio = conn.recv()
+        if audio is None:
+            return
+        conn.send(run(audio))
+
+
+def make_transcriber(wake="toros", profile=None, verbose=True):
+    """Whisper modelini (profile gore ayni ya da ayri surecte) yukler. Doner: transcribe(ses) -> metin."""
+    from audio_listener import SR
+    prof = ASR_PROFILES[profile or ASR_PROFILE]
+    opts = prof["whisper"]
+    print(f"Whisper yükleniyor ({WHISPER_THREADS} çekirdek; değiştirmek için WHISPER_THREADS=...) "
+          f"{'ayrı süreçte ' if prof['process'] else ''}{opts}")
+    if prof["process"]:
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")            # temiz surec: ROS/CAN thread'leri kopyalanmaz
+        conn, child = ctx.Pipe()
+        ctx.Process(target=_whisper_worker, args=(child, wake, opts), daemon=True).start()
+        if conn.recv() != "ready":
+            raise RuntimeError("Whisper sureci baslamadi")
+        pending = []                             # spekulatif gonderilmis, sonucu henuz okunmamis sesler
+
+        def prefetch(audio):
+            if len(pending) < 2:
+                conn.send(audio)
+                pending.append(audio)
+
+        def run(audio):
+            while pending:                       # sonuclar gonderim sirasiyla gelir
+                sent, text = pending.pop(0), conn.recv()
+                if len(sent) == len(audio) and np.array_equal(sent, audio):
+                    return text
+            conn.send(audio)
+            return conn.recv()
+    else:
+        run = _load_whisper(wake, opts)
+        prefetch = None
+
     def transcribe(audio):
         t = time.time()
-        segs, _ = model.transcribe(audio, language="tr", initial_prompt=prompt, **opts)
-        text = " ".join(s.text.strip() for s in segs)
+        text = run(audio)
         if verbose:
             print(f"  duyulan: '{text}'  ({len(audio) / SR:.1f} sn ses, {(time.time() - t) * 1000:.0f} ms)")
         return text
+    transcribe.prefetch = prefetch
     return transcribe
+
+
+def make_listener(transcribe, profile=None):
+    """Profile gore SpeechListener; spekulatif ASR varsa segmenter'a baglar."""
+    from audio_listener import SpeechListener
+    prof = ASR_PROFILES[profile or ASR_PROFILE]
+    listener = SpeechListener(min_silence_ms=prof["min_silence_ms"], early_silence_ms=prof.get("early_silence_ms"))
+    if prof.get("early_silence_ms") and transcribe.prefetch:
+        listener.segmenter.on_early = transcribe.prefetch
+    return listener
 
 
 def main():
@@ -368,9 +435,9 @@ def main():
                 handle(ecu, transcribe(record_push_to_talk()),
                        confirm=None if args.no_confirm else confirm_ptt, speak=speaker.say)
         else:
-            from audio_listener import SR, SpeechListener, WakeGate
+            from audio_listener import SR, WakeGate
             gate = WakeGate([args.wake])
-            listener = SpeechListener(min_silence_ms=ASR_PROFILES[args.asr_profile]["min_silence_ms"])
+            listener = make_listener(transcribe, args.asr_profile)
             speaker.listener = listener                 # konusurken mikrofonu durdur
             utt = listener.utterances(idle=True)        # konusma yokken None verir (zaman asimi icin)
 

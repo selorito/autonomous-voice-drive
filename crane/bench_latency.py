@@ -29,7 +29,7 @@ sys.path[:0] = [CRANE_DIR, REPO_DIR]
 
 import can                                                       # noqa: E402
 import voice_crane as vc                                         # noqa: E402
-from audio_listener import SR, FileStream, SpeechListener, WakeGate   # noqa: E402
+from audio_listener import SR, FileStream, WakeGate   # noqa: E402
 from crane_commands import parse_answer                         # noqa: E402
 from latency import LatencyLog                                   # noqa: E402
 from report import latency_report                                # noqa: E402
@@ -152,7 +152,7 @@ def main():
     prof = vc.ASR_PROFILES[args.profile]
     print(f"Profil: {args.profile} {prof}  | CPU yükü: {args.load} çekirdek | CAN: {'vcan0' if args.can else 'sanal'}")
     transcribe = vc.make_transcriber("toros", args.profile, verbose=bool(os.environ.get("BENCH_VERBOSE")))
-    listener = SpeechListener(min_silence_ms=prof["min_silence_ms"])
+    listener = vc.make_listener(transcribe, args.profile)
 
     n_ok = n_false = n_missed = n = 0
     try:

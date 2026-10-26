@@ -67,13 +67,17 @@ class Segmenter:
     min_speech_ms : bundan kisa sesler (oksuruk, tik) atilir
     pre_roll_ms   : baslangictan once tutulan ses (ilk hece kesilmesin)
     max_speech_s  : bundan uzun konusma zorla kesilir
+    early_silence_ms: bu kadar sessizlikte on_early(ses) cagrilir (spekulatif ASR). Konusma min_silence'a kadar
+                    yeniden baslamazsa teslim edilen ses on_early'ye verilenle AYNIDIR (last_timing["early"] = True).
     """
 
     def __init__(self, threshold=0.5, neg_threshold=0.35, min_silence_ms=600, min_speech_ms=250,
-                 pre_roll_ms=300, max_speech_s=8.0):
+                 pre_roll_ms=300, max_speech_s=8.0, early_silence_ms=None):
         ms = 1000 * CHUNK / SR
         self.threshold, self.neg_threshold = threshold, neg_threshold
         self.min_silence = int(min_silence_ms / ms)
+        self.early = int(early_silence_ms / ms) if early_silence_ms else None
+        self.on_early = None
         self.min_speech = int(min_speech_ms / ms)
         self.max_chunks = int(max_speech_s * 1000 / ms)
         self.pre_roll = deque(maxlen=int(pre_roll_ms / ms))
@@ -87,6 +91,7 @@ class Segmenter:
         self.speech_chunks = 0
         self.silence = 0
         self.t_start = self.t_last_speech = None
+        self.early_sent = False
 
     def push(self, chunk, t=None):
         """Bir 512'lik parca ver. Bir konusma bittiyse sesini dondurur, yoksa None.
@@ -109,20 +114,28 @@ class Segmenter:
             self.speech_chunks += 1
             self.silence = 0
             self.t_last_speech = t
+            self.early_sent = False              # konusma devam etti: spekulatif sonuc gecersiz
         else:
             self.silence += 1
+            if (self.on_early and self.silence == self.early and self.speech_chunks >= self.min_speech
+                    and self.silence < self.min_silence):
+                self.on_early(self._trimmed())
+                self.early_sent = True
 
         ended = self.silence >= self.min_silence
         too_long = len(self.buf) >= self.max_chunks
         if not (ended or too_long):
             return None
-        audio = np.concatenate(self.buf[: len(self.buf) - max(0, self.silence - 3)])   # sondaki sessizligi kirp
+        audio = self._trimmed()
         keep = self.speech_chunks >= self.min_speech
         if keep:
             self.last_timing = {"t_speech_start": self.t_start, "t_speech_end": self.t_last_speech,
-                                "t_segment": time.monotonic()}
+                                "t_segment": time.monotonic(), "early": self.early_sent and not too_long}
         self._reset()
         return audio if keep else None
+
+    def _trimmed(self):
+        return np.concatenate(self.buf[: len(self.buf) - max(0, self.silence - 3)])   # sondaki sessizligi kirp
 
 
 class SpeechListener:
