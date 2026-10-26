@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.wav
+*.csv
+.venv/
+build/
+install/
+log/
+crane/voices/
+models/
+*.npy
+
+# Test sesleri ve manifest repoda kalir (tekrar uretilebilir olcum)
+!tests/audio/*.wav
+!tests/audio/manifest.csv
