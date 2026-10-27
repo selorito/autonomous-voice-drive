@@ -9,7 +9,9 @@ Kurulum:
     python3 crane/gen_phrases.py                       # dogal ses (bir kez, internet gerekir)
     pip install piper-tts                              # yedek ses
     python3 -m piper.download_voices --download-dir crane/voices tr_TR-dfki-medium
-Konusurken mikrofonu durdurur, bitince biriken sesi atar -> sistem kendi sesini komut sanmaz.
+Konusurken ana dinleme hattini durdurur, bitince biriken sesi atar -> sistem kendi sesini komut sanmaz.
+Hizli yol (Vosk, listener.taps) konusurken de dinler: sadece "dur" kabul edilir (barge-in). now_playing ile
+hangi cumlenin calindigini soyler; stop() calan sesi keser.
 """
 import json
 import os
@@ -22,6 +24,9 @@ CRANE_DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(CRANE_DIR, "voices")
 DEFAULT_VOICE = "tr_TR-dfki-medium"
 PHRASES_DIR = os.path.join(VOICES_DIR, "phrases")
+BEEP_SR = 22050
+_t = np.arange(int(0.15 * BEEP_SR)) / BEEP_SR
+BEEP = (0.3 * np.sin(2 * np.pi * 880 * _t) * np.minimum(1, np.minimum(_t, _t[-1] - _t) / 0.01)).astype(np.float32)
 
 
 def load_wav(path):
@@ -35,6 +40,8 @@ class Speaker:
         self.voice = None
         self.listener = listener                 # konusurken durdurulacak SpeechListener
         self.cache = {}                          # sik cumleler bir kez sentezlensin
+        self.now_playing = None                  # su an calinan cumle (barge-in yanki kurali icin)
+        self.enabled = enabled
         self.phrases = {}                        # hazir kayitlar: cumle -> wav dosyasi
         if not enabled:
             return
@@ -75,15 +82,31 @@ class Speaker:
         out = self.synth(text)
         if out is None:
             return
+        self.play(*out, label=text)
+
+    def beep(self):
+        """Sadece wake word denince: 150 ms, 880 Hz, yumusak kenarli bip (TTS'ten ~1 sn kisa)."""
+        print("  🔔 bip")
+        if self.enabled:
+            self.play(BEEP, BEEP_SR, label="<bip>")
+
+    def play(self, audio, sr, label=""):
         import sounddevice as sd
-        audio, sr = out
         if self.listener is not None:
-            self.listener.paused = True          # kendi sesimizi dinlemeyelim
+            self.listener.paused = True          # kendi sesimizi komut sanmayalim (hizli yol dinlemeye devam eder)
+        self.now_playing = label
         try:
             sd.play(audio, sr)
             sd.wait()
             time.sleep(0.15)                     # hoparlor yankisi sonmesi icin
         finally:
+            self.now_playing = None
             if self.listener is not None:
                 self.listener.reset()
                 self.listener.paused = False
+
+    def stop(self):
+        """Calan sesi kes (barge-in: vinc konusurken "dur" denince)."""
+        if self.now_playing is not None:
+            import sounddevice as sd
+            sd.stop()

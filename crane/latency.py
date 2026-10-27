@@ -20,7 +20,7 @@ import time
 
 STAGES = ["t_speech_start", "t_speech_end", "t_segment", "t_asr", "t_parse", "t_confirm_ask",
           "t_answer_end", "t_answer_asr", "t_can_tx", "t_ack", "t_motion"]
-FIELDS = ["utt", "source", "text", "status", "cmd", "ack", "expected", "audio_sec"] + STAGES + \
+FIELDS = ["utt", "source", "text", "vosk", "status", "decision", "cmd", "ack", "expected", "audio_sec"] + STAGES + \
          ["d_" + s[2:] for s in STAGES if s not in ("t_speech_start", "t_speech_end")]
 MOTION_WAIT = 5.0            # t_motion bu kadar gelmezse kayit eksik yazilir
 

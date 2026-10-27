@@ -66,6 +66,14 @@ pip install -r requirements.txt
 export TURTLEBOT3_MODEL=burger
 ```
 
+Fast recognition path for the crane (Vosk Turkish small model, ~57 MB, not tracked by git):
+
+```bash
+mkdir -p models && cd models
+wget https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip
+unzip vosk-model-small-tr-0.3.zip && rm vosk-model-small-tr-0.3.zip && cd ..
+```
+
 ## Usage
 
 ```bash

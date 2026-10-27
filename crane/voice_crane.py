@@ -32,7 +32,9 @@ import cantools
 import numpy as np
 import yaml
 
-from crane_commands import parse, parse_answer
+from crane_commands import parse_answer
+from fast_asr import says_stop, yonelme
+from hybrid import QUICK_CONF, decide, interpret
 from latency import LatencyLog, NullLog
 from tts import Speaker
 
@@ -42,8 +44,9 @@ CAN_INTERFACE = os.environ.get("CAN_INTERFACE", "socketcan")
 CAN_CHANNEL = os.environ.get("CAN_CHANNEL", "vcan0")
 NMT_OPERATIONAL = 5
 ACK_TIMEOUT = 3.0          # yogun CPU'da (Gazebo + Whisper) vincin cevabi 1 sn'yi gecebilir
-# Whisper tum cekirdekleri kullanmasin: Gazebo ve vinc kontrolcusune islemci kalsin
-WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", max(2, (os.cpu_count() or 4) // 2)))
+# Whisper tum cekirdekleri kullanmasin: Gazebo ve vinc kontrolcusune islemci kalsin.
+# 6: i9-13900H'de bosta en hizlisi (6 P-cekirdek); Gazebo acikken olculup gerekirse degistirilecek.
+WHISPER_THREADS = int(os.environ.get("WHISPER_THREADS", 6))
 # Whisper + segmenter ayarlari. Once/sonra olcumu icin ikisi de durur: --asr-profile baseline|fast
 #   fast: greedy, Silero ikinci kez calismaz, sicaklik geri dususu yok (temperature=0). Geri dusus, "iptal iptal ..."
 #         gibi tekrara giren cozumu 5 kez daha (beam 5 ile) yeniden ceviriyordu -> tek komut 20-30 sn surebiliyordu.
@@ -58,7 +61,10 @@ ASR_PROFILES = {
 #   early: fast + spekulatif ASR. 200 ms sessizlikte ses Whisper surecine gider; konusma 500 ms'ye kadar
 #          yeniden baslamazsa teslim edilen ses aynidir ve hazir sonuc kullanilir (dogruluk degismez, ~300 ms kazanc).
 ASR_PROFILES["early"] = {**ASR_PROFILES["fast"], "early_silence_ms": 200}
-ASR_PROFILE = "early"
+#   hybrid: early + Vosk hizli yol (crane/fast_asr.py). "dur" Vosk'tan aninda ESTOP; evet/hayir/wake Vosk yeterli;
+#           hareket komutu icin Vosk ve Whisper ayni komutu vermeli (crane/hybrid.py decide()).
+ASR_PROFILES["hybrid"] = {**ASR_PROFILES["early"], "vosk": True}
+ASR_PROFILE = "hybrid"
 LAT = NullLog()            # --latency-log verilince LatencyLog olur
 
 CONFIRM_SEC = 5.0
@@ -88,6 +94,8 @@ class VoiceECU:
         self.events = queue.Queue()                    # vincten gelen, sesli soylenecek olaylar
         self.running = True
         self.heartbeat_on = True
+        self.tx_lock = threading.Lock()                # hizli yol (ESTOP) ve ana dongu ayni anda gonderebilir
+        self.last_estop = 0.0
         threading.Thread(target=self.heartbeat_loop, daemon=True).start()
         self.notifier = can.Notifier(self.bus, [self.on_frame])
 
@@ -133,19 +141,23 @@ class VoiceECU:
                 extra = " (vinç kontrolcüsü yanıt vermiyor! crane_controller çalışıyor mu?)" if status[0] == "FAULT" else ""
                 print(f"  [vinç] {status[0]}{kanca}{extra}")
 
-    def execute(self, result, timeout=ACK_TIMEOUT):
-        """parse() sonucunu CAN'e gonderir, ACK bekler. Doner: sonuc kodu ya da None."""
+    def execute(self, result, timeout=ACK_TIMEOUT, log=True):
+        """parse() sonucunu CAN'e gonderir, ACK bekler. Doner: sonuc kodu ya da None.
+        log=False: gecikme kaydina yazma (hizli yol baska thread'den, ana dongunun kaydina karismasin)."""
         cmd = result["cmd"]
-        self.counter = (self.counter + 1) % 256
-        if cmd == "ESTOP":
-            self.send("ESTOP", {"Source": 1, "Counter": self.counter})
-            LAT.mark("t_can_tx")
-            return "ESTOP"
-        self.ack_event.clear()
-        self.send("CRANE_CMD", {"CmdType": cmd,
-                                "LoadId": self.load_ids.get(result.get("load"), 0),
-                                "AreaId": self.area_ids.get(result.get("area"), 0),
-                                "Counter": self.counter})
+        with self.tx_lock:
+            self.counter = (self.counter + 1) % 256
+            if cmd == "ESTOP":
+                self.send("ESTOP", {"Source": 1, "Counter": self.counter})
+                self.last_estop = time.monotonic()
+                if log:
+                    LAT.mark("t_can_tx")
+                return "ESTOP"
+            self.ack_event.clear()
+            self.send("CRANE_CMD", {"CmdType": cmd,
+                                    "LoadId": self.load_ids.get(result.get("load"), 0),
+                                    "AreaId": self.area_ids.get(result.get("area"), 0),
+                                    "Counter": self.counter})
         LAT.mark("t_can_tx")
         deadline = time.monotonic() + timeout
         while self.counter not in self.acks and time.monotonic() < deadline:
@@ -169,12 +181,13 @@ def describe(r):
     L = LOAD_SAY.get(r.get("load"), "")
     A = AREA_SAY.get(r.get("area"), "")
     cap = lambda t: t[:1].upper() + t[1:]
+    # kisa onay sorusu (~1 sn): "Kırmızı kasa, depoya. Onay?"
     if r["cmd"] == "MOVE":
-        return f"{cap(L)} {A} alanına taşınacak. Onaylıyor musun?", f"Tamam. {cap(L)} {A} alanına taşınıyor."
+        return f"{cap(L)}, {yonelme(A)}. Onay?", f"Tamam. {cap(L)} {A} alanına taşınıyor."
     if r["cmd"] == "PICK":
-        return f"{cap(L)} kaldırılacak. Onaylıyor musun?", f"Tamam. {cap(L)} kaldırılıyor."
+        return f"{cap(L)}, kaldır. Onay?", f"Tamam. {cap(L)} kaldırılıyor."
     if r["cmd"] == "PLACE":
-        return f"Yük {A} alanına bırakılacak. Onaylıyor musun?", f"Tamam. Yük {A} alanına bırakılıyor."
+        return f"Yük, {yonelme(A)}. Onay?", f"Tamam. Yük {A} alanına bırakılıyor."
     return None, "Vinç toplanıyor."
 
 
@@ -202,6 +215,10 @@ def all_phrases():
     return sorted(out)
 
 
+# Vinc bunlari soylerken hoparlorden kendi "dur"unu duyabilir -> o sirada STOP yok sayilir (barge-in yanki kurali)
+SELF_STOP_PHRASES = {p for p in all_phrases() if says_stop(p)}
+
+
 def say_events(ecu, speak):
     while not ecu.events.empty():
         text = ecu.events.get()
@@ -210,28 +227,42 @@ def say_events(ecu, speak):
 
 
 def estop(ecu, speak):
-    ecu.execute({"cmd": "ESTOP"})                 # once gonder, sonra konus: durdurma gecikmesin
-    print(f"  ■ ACİL DURDURMA gönderildi (0x010, counter {ecu.counter})")
+    if time.monotonic() - ecu.last_estop > 1.0:   # hizli yol az once gonderdiyse tekrar gonderme
+        ecu.execute({"cmd": "ESTOP"})             # once gonder, sonra konus: durdurma gecikmesin
+        print(f"  ■ ACİL DURDURMA gönderildi (0x010, counter {ecu.counter})")
     speak("Durduruldu.")
 
 
-def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC, timing=lambda: {}):
+def vosk_for(fast, timing):
+    """Ana segmenter'in son konusmasina dusen Vosk sonucu (hizli yol yoksa None)."""
+    if fast is None or not timing.get("t_speech_end"):
+        return None
+    return fast.results_between(timing["t_speech_start"], timing["t_speech_end"])
+
+
+def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC, timing=lambda: {}, fast=None):
     """Surekli dinleme icin onay fonksiyonu: soruyu sor, cevabi wake word'suz bekle.
     utt: konusma ureteci (sessizlikte None verir). timing(): son konusmanin zaman damgalari.
+    fast: hizli yol -> cevap Vosk'tan (Whisper beklenmez); soru okunurken "dur" -> stop.
     Doner: yes | no | stop | timeout."""
     def confirm(question):
         LAT.mark("t_confirm_ask")
+        n_stops = len(fast.stops) if fast else 0
         speak(question)
         deadline, retried = time.monotonic() + timeout, False
         for audio in utt:
+            if fast is not None and len(fast.stops) > n_stops:
+                return "stop"                       # soru okunurken / beklerken "dur" (hizli yol ESTOP'u gonderdi)
             if audio is None:
                 if time.monotonic() > deadline:
                     return "timeout"
                 continue
             LAT.mark("t_answer_end", timing().get("t_speech_end"), only_first=False)
-            text = transcribe(audio)
+            v = vosk_for(fast, timing())
+            ans = parse_answer(v["text"]) if v and v["conf"] >= QUICK_CONF and v["complete"] else None
+            if ans is None:
+                ans = parse_answer(transcribe(audio))
             LAT.mark("t_answer_asr", only_first=False)
-            ans = parse_answer(text)
             if ans:
                 return ans
             if retried:
@@ -243,28 +274,37 @@ def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC, timing=lambd
     return confirm
 
 
-def handle(ecu, text, gate=None, confirm=None, speak=None):
-    """Bir cumleyi isler. gate: wake word kapisi (surekli mod). confirm(soru) -> 'yes'|'no'|'stop'|'timeout'."""
+def handle(ecu, text, gate=None, confirm=None, speak=None, vosk=None, beep=None):
+    """Bir cumleyi isler. gate: wake word kapisi (surekli mod). confirm(soru) -> 'yes'|'no'|'stop'|'timeout'.
+    vosk: hizli yolun ayni konusma icin sonucu {"text", "conf"} -> karar hybrid.decide() ile (iki taniyici uyusmali).
+    beep: sadece wake word denince "Dinliyorum." yerine kisa bip."""
     speak = speak or (lambda t: print(f"  🔊 {t}"))
-    if not text.strip():                       # bos Enter / sessiz kayit: hicbir sey yapma
+    if not text.strip() and not (vosk and vosk["text"]):   # bos Enter / sessiz kayit: hicbir sey yapma
         return
-    r = parse(text)
-    if gate is not None:                       # surekli dinleme: wake word kapisi
-        status, rest = gate.check(text, is_stop=(r["cmd"] == "ESTOP"))
-        LAT.set(status=status)
-        if status == "no_wake":
-            print("  · wake word yok -> yok sayıldı")
-            return
-        if status == "armed":
-            print("  ◉ dinliyorum... (komutu söyle)")
-            speak("Dinliyorum.")
-            return
-        if status == "ok":
-            r = parse(rest)
+    w = interpret(text, gate)
+    v = interpret(vosk["text"], gate, vosk["conf"], complete=vosk.get("complete", True)) if vosk and vosk["text"] else None
+    d = decide(v, w)
+    if gate is not None:
+        gate.commit({"ESTOP": "stop", "ARMED": "armed", "SEND": "ok"}.get(d["action"], w["status"]))
     LAT.mark("t_parse")
-    LAT.set(cmd=" ".join(str(v) for v in (r["cmd"], r.get("load"), r.get("area")) if v) or "NONE")
-    if r["cmd"] == "ESTOP":
+    r = d["result"] or {"cmd": None, "reason": d["reason"]}
+    LAT.set(status=w["status"], decision=f"{d['action']}: {d['reason']}",
+            cmd=" ".join(str(x) for x in (r["cmd"], r.get("load"), r.get("area")) if x) or "NONE")
+    if v is not None:
+        print(f"  vosk: '{v['text']}' (güven {v['conf']:.2f}) -> {d['action']} ({d['reason']})")
+    if d["action"] == "IGNORE":
+        print("  · wake word yok -> yok sayıldı")
+        return
+    if d["action"] == "ARMED":
+        print("  ◉ dinliyorum... (komutu söyle)")
+        beep() if beep else speak("Dinliyorum.")
+        return
+    if d["action"] == "ESTOP":
         estop(ecu, speak)
+        return
+    if d["action"] == "REJECT":
+        print(f"  ✗ ANLAŞILMADI: tanıyıcılar uyuşmadı ({d['reason']}) -> CAN'e bir şey gönderilmedi")
+        speak("Anlaşılmadı.")
         return
     if r["cmd"] is None:
         print(f"  ✗ ANLAŞILMADI: {r['reason']} -> CAN'e bir şey gönderilmedi")
@@ -318,7 +358,10 @@ def _whisper_worker(conn, wake, opts):
     run = _load_whisper(wake, opts)
     conn.send("ready")
     while True:
-        audio = conn.recv()
+        try:
+            audio = conn.recv()
+        except EOFError:                         # ana surec kapandi
+            return
         if audio is None:
             return
         conn.send(run(audio))
@@ -374,6 +417,68 @@ def make_listener(transcribe, profile=None):
     if prof.get("early_silence_ms") and transcribe.prefetch:
         listener.segmenter.on_early = transcribe.prefetch
     return listener
+
+
+def make_fast_path(listener, ecu, wake="toros", profile=None, speaker=None):
+    """Profilde vosk varsa hizli yolu baslatir: 'dur' ana donguyu beklemeden ESTOP gonderir. Yoksa None."""
+    if not ASR_PROFILES[profile or ASR_PROFILE].get("vosk"):
+        return None
+    from fast_asr import FastPath, Vosk
+
+    def on_stop(ev):
+        ecu.execute({"cmd": "ESTOP"}, log=False)
+        ev["t_tx"] = time.monotonic()
+        if speaker is not None:
+            speaker.stop()                           # vinc konusuyorsa sussun
+        print(f"\n  ■ ACİL DURDURMA (hızlı yol: '{ev['text']}', güven {ev['conf']:.2f}, "
+              f"konuşma sonundan {1000 * (ev['t_tx'] - ev['t_speech_end']):.0f} ms)")
+
+    def self_speech():
+        now = speaker.now_playing if speaker is not None else None
+        return now is not None, now in SELF_STOP_PHRASES or says_stop(now or "")
+
+    fast = FastPath(listener, Vosk(wake), on_stop, self_speech)
+    fast.start()
+    return fast
+
+
+def say_fast_stops(fast, speak):
+    """Hizli yolun gonderdigi ESTOP'lari sesli bildir (her biri bir kez)."""
+    for ev in list(fast.stops) if fast else []:
+        if not ev.get("spoken"):
+            ev["spoken"] = True
+            speak("Durduruldu.")
+
+
+def process_utterance(ecu, audio, timing, transcribe, gate, fast=None, confirm=None, speak=None, beep=None,
+                      **fields):
+    """Ana dongunun bir konusmasi (voice_crane ve bench_latency ayni kodu calistirir)."""
+    from audio_listener import SR
+    speak = speak or (lambda t: print(f"  🔊 {t}"))
+    LAT.begin(timing, audio_sec=round(len(audio) / SR, 2), **fields)
+    v = vosk_for(fast, timing)
+    if v is not None:
+        LAT.set(vosk=f"{v['text']} ({v['conf']:.2f})")
+    stop = fast.stop_between(timing["t_speech_start"], timing["t_speech_end"]) if fast else None
+    if stop is not None:                              # hizli yol bu konusmada zaten durdurdu
+        LAT.mark("t_parse", stop["t_detect"])
+        LAT.mark("t_can_tx", stop.get("t_tx"))
+        LAT.set(status="stop", cmd="ESTOP", decision="ESTOP: vosk hızlı yol")
+        say_fast_stops(fast, speak)
+        return
+    if v is not None and gate is not None:            # sadece "toros": Whisper beklemeden bip
+        d = decide(interpret(v["text"], gate, v["conf"], complete=v["complete"]), None)
+        if d["action"] == "ARMED":
+            gate.commit("armed")
+            LAT.mark("t_parse")
+            LAT.set(status="armed", cmd="NONE", decision=f"ARMED: {d['reason']}")
+            print(f"  vosk: '{v['text']}' -> ◉ dinliyorum... (komutu söyle)")
+            beep() if beep else speak("Dinliyorum.")
+            return
+    text = transcribe(audio)
+    LAT.mark("t_asr")
+    LAT.set(text=text)
+    handle(ecu, text, gate, confirm=confirm, speak=speak, vosk=v, beep=beep)
 
 
 def main():
@@ -435,25 +540,26 @@ def main():
                 handle(ecu, transcribe(record_push_to_talk()),
                        confirm=None if args.no_confirm else confirm_ptt, speak=speaker.say)
         else:
-            from audio_listener import SR, WakeGate
+            from audio_listener import WakeGate
             gate = WakeGate([args.wake])
             listener = make_listener(transcribe, args.asr_profile)
-            speaker.listener = listener                 # konusurken mikrofonu durdur
+            speaker.listener = listener                 # konusurken ana hatti durdur (hizli yol dinler)
+            fast = make_fast_path(listener, ecu, args.wake, args.asr_profile, speaker)
             utt = listener.utterances(idle=True)        # konusma yokken None verir (zaman asimi icin)
 
-            confirm_voice = make_voice_confirm(utt, transcribe, speaker.say, timing=lambda: listener.last_timing)
-            print(f"Hazır (sürekli dinleme). Komutlar '{args.wake}' ile başlar: "
+            confirm_voice = make_voice_confirm(utt, transcribe, speaker.say, timing=lambda: listener.last_timing,
+                                               fast=fast)
+            print(f"Hazır (sürekli dinleme{', Vosk hızlı yol' if fast else ''}). Komutlar '{args.wake}' ile başlar: "
                   f"'{args.wake.capitalize()}, kırmızı kasayı depoya taşı'. 'Dur' her zaman geçer.")
             for audio in utt:
                 if audio is None:
+                    say_fast_stops(fast, speaker.say)
                     say_events(ecu, speaker.say)
                     continue
                 print("\n  ▶ konuşma algılandı")
-                LAT.begin(listener.last_timing, source="mic", audio_sec=round(len(audio) / SR, 2))
-                text = transcribe(audio)
-                LAT.mark("t_asr")
-                LAT.set(text=text)
-                handle(ecu, text, gate, confirm=None if args.no_confirm else confirm_voice, speak=speaker.say)
+                process_utterance(ecu, audio, listener.last_timing, transcribe, gate, fast,
+                                  confirm=None if args.no_confirm else confirm_voice, speak=speaker.say,
+                                  beep=speaker.beep, source="mic")
     except (KeyboardInterrupt, EOFError):
         pass
     finally:

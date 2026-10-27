@@ -78,7 +78,7 @@ def burn():
         pass
 
 
-def run_file(path, row, listener, transcribe, ecu, sent):
+def run_file(path, row, listener, transcribe, ecu, sent, fast=None):
     """Bir dosyayi isler. Doner: (sonuc, duyulanlar). sonuc: CAN'e giden son komut | ARMED | NONE | yes/no/stop."""
     audio = load_wav(path)
     gate = WakeGate(["toros"])
@@ -86,19 +86,21 @@ def run_file(path, row, listener, transcribe, ecu, sent):
     sent.clear()
     outcome, heard, armed = None, [], False
     for utt in listener.utterances(stream=FileStream(listener, audio)):
-        vc.LAT.begin(listener.last_timing, source=row["file"], expected=row["expected"],
-                     audio_sec=round(len(utt) / SR, 2))
-        text = transcribe(utt)
-        vc.LAT.mark("t_asr")
-        vc.LAT.set(text=text)
-        heard.append(text)
-        if row["kind"] == "answer":
-            ans = parse_answer(text)
+        timing = dict(listener.last_timing)
+        if row["kind"] == "answer":                    # onay cevabi: make_voice_confirm ile ayni sira
+            vc.LAT.begin(timing, source=row["file"], expected=row["expected"], audio_sec=round(len(utt) / SR, 2))
+            v = vc.vosk_for(fast, timing)
+            ans = parse_answer(v["text"]) if v and v["conf"] >= vc.QUICK_CONF and v["complete"] else None
+            text = v["text"] if ans else transcribe(utt)
+            ans = ans or parse_answer(text)
             vc.LAT.mark("t_parse")
-            vc.LAT.set(status="answer", cmd=ans or "NONE")
+            vc.LAT.set(status="answer", cmd=ans or "NONE", text=text, vosk=v["text"] if v else "")
+            heard.append(text)
             outcome = outcome or ans
         else:
-            vc.handle(ecu, text, gate, confirm=None, speak=lambda t: None)
+            vc.process_utterance(ecu, utt, timing, transcribe, gate, fast, confirm=None, speak=lambda t: None,
+                                 beep=lambda: None, source=row["file"], expected=row["expected"])
+            heard.append(vc.LAT.get("text") or f"[vosk] {vc.LAT.get('vosk')}")
             armed = time.monotonic() < gate.armed_until
         vc.LAT.end(wait_motion=True)
     if row["kind"] == "answer":
@@ -153,12 +155,13 @@ def main():
     print(f"Profil: {args.profile} {prof}  | CPU yükü: {args.load} çekirdek | CAN: {'vcan0' if args.can else 'sanal'}")
     transcribe = vc.make_transcriber("toros", args.profile, verbose=bool(os.environ.get("BENCH_VERBOSE")))
     listener = vc.make_listener(transcribe, args.profile)
+    fast = vc.make_fast_path(listener, ecu, "toros", args.profile)
 
     n_ok = n_false = n_missed = n = 0
     try:
         for _ in range(args.repeat):
             for row in rows:
-                got, heard = run_file(os.path.join(audio_dir, row["file"]), row, listener, transcribe, ecu, sent)
+                got, heard = run_file(os.path.join(audio_dir, row["file"]), row, listener, transcribe, ecu, sent, fast)
                 ok, false_action, missed = judge(row["kind"], row["expected"], got)
                 n += 1
                 n_ok += ok

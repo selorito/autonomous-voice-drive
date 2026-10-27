@@ -5,3 +5,4 @@ rapidfuzz
 python-can
 cantools
 pyyaml
+vosk

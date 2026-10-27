@@ -8,3 +8,4 @@ pyyaml
 opencv-python
 onnxruntime
 piper-tts
+vosk

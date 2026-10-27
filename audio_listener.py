@@ -145,10 +145,14 @@ class SpeechListener:
         self.segmenter = Segmenter(**segmenter_kwargs)
         self.q = queue.Queue()
         self.paused = False
+        self.taps = []                   # ek kuyruklar (orn. Vosk hizli yolu): paused iken de ses alirlar (barge-in)
 
     def _callback(self, indata, frames, t, status):
+        item = (indata[:, 0].copy(), time.monotonic())
+        for tap in self.taps:
+            tap.put(item)
         if not self.paused:
-            self.q.put((indata[:, 0].copy(), time.monotonic()))
+            self.q.put(item)
 
     @property
     def last_timing(self):
@@ -190,6 +194,7 @@ class SpeechListener:
         self.segmenter._reset()
         self.segmenter.pre_roll.clear()
         self.segmenter.vad.reset()
+        self.segmenter.last_timing = {}
 
 
 class FileStream:
@@ -274,22 +279,30 @@ class WakeGate:
                     return i
         return None
 
-    def check(self, text, is_stop=False, now=None):
-        """Doner: (durum, komut_metni). durum: 'ok' | 'armed' | 'stop' | 'no_wake'."""
+    def peek(self, text, is_stop=False, now=None):
+        """check() ile ayni sonuc ama kapinin durumunu DEGISTIRMEZ (iki taniyicinin metnini karsilastirmak icin)."""
         now = time.monotonic() if now is None else now
         if is_stop:
-            self.armed_until = 0.0
             return "stop", text
         words = _norm(text)
         i = self._wake_index(words)
         if i is not None:
             rest = " ".join(words[i + 1:])
-            if not rest:
-                self.armed_until = now + self.ARM_SEC
-                return "armed", ""
-            self.armed_until = 0.0
-            return "ok", rest
+            return ("ok", rest) if rest else ("armed", "")
         if now < self.armed_until:
-            self.armed_until = 0.0
             return "ok", " ".join(words)
         return "no_wake", ""
+
+    def commit(self, status, now=None):
+        """peek() sonucunu uygula: 'armed' ise ARM_SEC sn kur, 'ok'/'stop' ise kapat."""
+        now = time.monotonic() if now is None else now
+        if status == "armed":
+            self.armed_until = now + self.ARM_SEC
+        elif status in ("ok", "stop"):
+            self.armed_until = 0.0
+
+    def check(self, text, is_stop=False, now=None):
+        """Doner: (durum, komut_metni). durum: 'ok' | 'armed' | 'stop' | 'no_wake'."""
+        status, rest = self.peek(text, is_stop, now)
+        self.commit(status, now)
+        return status, rest
