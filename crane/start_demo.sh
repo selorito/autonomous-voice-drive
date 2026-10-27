@@ -30,4 +30,5 @@ echo "[4/4] Gazebo + vinc kontrolcusu + CAN koprusu baslatiliyor..."
 # Sadece gzserver/gzclient; controller ve CAN koprusu (heartbeat, watchdog) normal oncelikte kalir.
 ( for _ in $(seq 40); do sleep 1; pgrep -x 'gzserver|gzclient' | xargs -r renice -n 10 -p >/dev/null 2>&1; done ) &
 echo "      Hazir olunca ikinci terminalde: python3 crane/voice_crane.py"
+echo "      Ipucu: hoparlorle demo -> once kulaklik/yaka mikrofonu; olmazsa yanki engelleme: ./scripts/echo_cancel.sh on"
 exec ros2 launch crane/launch/crane_can.launch.py "$@"
