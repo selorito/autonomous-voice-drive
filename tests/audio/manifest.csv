@@ -30,3 +30,157 @@ syn_ans_hayir.wav,answer,no,Hayır.
 syn_ans_onayliyorum.wav,answer,yes,Onaylıyorum.
 syn_ans_iptal.wav,answer,no,İptal.
 syn_ans_dur.wav,answer,stop,Dur!
+edge_move_kirmizi_depo_emel_yavas.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+edge_move_kirmizi_depo_emel_normal.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+edge_move_kirmizi_depo_emel_hizli.wav,command,MOVE kirmizi_kasa depo,"Toros, kırmızı kasayı depoya taşı."
+edge_move_mavi_sevkiyat_emel_yavas.wav,command,MOVE mavi_kasa sevkiyat,"Toros, mavi kasayı sevkiyata götür."
+edge_move_mavi_sevkiyat_emel_normal.wav,command,MOVE mavi_kasa sevkiyat,"Toros, mavi kasayı sevkiyata götür."
+edge_move_mavi_sevkiyat_emel_hizli.wav,command,MOVE mavi_kasa sevkiyat,"Toros, mavi kasayı sevkiyata götür."
+edge_move_beyaz_stok_emel_yavas.wav,command,MOVE beyaz_kasa stok,"Toros, beyaz kasayı stok alanına taşı."
+edge_move_beyaz_stok_emel_normal.wav,command,MOVE beyaz_kasa stok,"Toros, beyaz kasayı stok alanına taşı."
+edge_move_beyaz_stok_emel_hizli.wav,command,MOVE beyaz_kasa stok,"Toros, beyaz kasayı stok alanına taşı."
+edge_move_beton_atolye_ahmet_yavas.wav,command,MOVE beton_blok atolye,"Toros, beton bloğu atölyeye götür."
+edge_move_beton_atolye_emel_yavas.wav,command,MOVE beton_blok atolye,"Toros, beton bloğu atölyeye götür."
+edge_move_beton_atolye_emel_normal.wav,command,MOVE beton_blok atolye,"Toros, beton bloğu atölyeye götür."
+edge_move_beton_atolye_emel_hizli.wav,command,MOVE beton_blok atolye,"Toros, beton bloğu atölyeye götür."
+edge_move_kirmizi_yukleme_ahmet_yavas.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_kirmizi_yukleme_ahmet_normal.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_kirmizi_yukleme_ahmet_hizli.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_kirmizi_yukleme_emel_yavas.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_kirmizi_yukleme_emel_normal.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_kirmizi_yukleme_emel_hizli.wav,command,MOVE kirmizi_kasa sevkiyat,"Toros, kırmızı kasayı yükleme alanına taşı."
+edge_move_mavi_depo_ahmet_yavas.wav,command,MOVE mavi_kasa depo,"Toros, mavi kasayı depoya taşı."
+edge_move_mavi_depo_emel_yavas.wav,command,MOVE mavi_kasa depo,"Toros, mavi kasayı depoya taşı."
+edge_move_mavi_depo_emel_normal.wav,command,MOVE mavi_kasa depo,"Toros, mavi kasayı depoya taşı."
+edge_move_mavi_depo_emel_hizli.wav,command,MOVE mavi_kasa depo,"Toros, mavi kasayı depoya taşı."
+edge_move_kirmizi_stok_koy_ahmet_yavas.wav,command,MOVE kirmizi_kasa stok,"Toros, kırmızı kasayı stoka koy."
+edge_move_kirmizi_stok_koy_emel_yavas.wav,command,MOVE kirmizi_kasa stok,"Toros, kırmızı kasayı stoka koy."
+edge_move_kirmizi_stok_koy_emel_normal.wav,command,MOVE kirmizi_kasa stok,"Toros, kırmızı kasayı stoka koy."
+edge_move_kirmizi_stok_koy_emel_hizli.wav,command,MOVE kirmizi_kasa stok,"Toros, kırmızı kasayı stoka koy."
+edge_pick_mavi_ahmet_yavas.wav,command,PICK mavi_kasa,"Toros, mavi kasayı al."
+edge_pick_mavi_ahmet_normal.wav,command,PICK mavi_kasa,"Toros, mavi kasayı al."
+edge_pick_mavi_emel_yavas.wav,command,PICK mavi_kasa,"Toros, mavi kasayı al."
+edge_pick_mavi_emel_normal.wav,command,PICK mavi_kasa,"Toros, mavi kasayı al."
+edge_pick_mavi_emel_hizli.wav,command,PICK mavi_kasa,"Toros, mavi kasayı al."
+edge_pick_beton_ahmet_yavas.wav,command,PICK beton_blok,"Toros, beton bloğu kaldır."
+edge_pick_beton_ahmet_hizli.wav,command,PICK beton_blok,"Toros, beton bloğu kaldır."
+edge_pick_beton_emel_yavas.wav,command,PICK beton_blok,"Toros, beton bloğu kaldır."
+edge_pick_beton_emel_normal.wav,command,PICK beton_blok,"Toros, beton bloğu kaldır."
+edge_pick_beton_emel_hizli.wav,command,PICK beton_blok,"Toros, beton bloğu kaldır."
+edge_pick_beyaz_stoktan_ahmet_hizli.wav,command,PICK beyaz_kasa,"Toros, stoktan beyaz kasayı al."
+edge_pick_beyaz_stoktan_emel_yavas.wav,command,PICK beyaz_kasa,"Toros, stoktan beyaz kasayı al."
+edge_pick_beyaz_stoktan_emel_normal.wav,command,PICK beyaz_kasa,"Toros, stoktan beyaz kasayı al."
+edge_pick_beyaz_stoktan_emel_hizli.wav,command,PICK beyaz_kasa,"Toros, stoktan beyaz kasayı al."
+edge_place_depo_ahmet_normal.wav,command,PLACE depo,"Toros, depoya bırak."
+edge_place_depo_emel_yavas.wav,command,PLACE depo,"Toros, depoya bırak."
+edge_place_depo_emel_normal.wav,command,PLACE depo,"Toros, depoya bırak."
+edge_place_depo_emel_hizli.wav,command,PLACE depo,"Toros, depoya bırak."
+edge_place_atolye_indir_ahmet_yavas.wav,command,PLACE atolye,"Toros, yükü atölyeye indir."
+edge_place_atolye_indir_ahmet_hizli.wav,command,PLACE atolye,"Toros, yükü atölyeye indir."
+edge_place_atolye_indir_emel_yavas.wav,command,PLACE atolye,"Toros, yükü atölyeye indir."
+edge_place_atolye_indir_emel_normal.wav,command,PLACE atolye,"Toros, yükü atölyeye indir."
+edge_place_atolye_indir_emel_hizli.wav,command,PLACE atolye,"Toros, yükü atölyeye indir."
+edge_home_ahmet_yavas.wav,command,HOME,"Toros, vinci topla."
+edge_home_ahmet_normal.wav,command,HOME,"Toros, vinci topla."
+edge_home_emel_yavas.wav,command,HOME,"Toros, vinci topla."
+edge_home_emel_normal.wav,command,HOME,"Toros, vinci topla."
+edge_home_emel_hizli.wav,command,HOME,"Toros, vinci topla."
+edge_wake_ahmet_yavas.wav,command,ARMED,Toros.
+edge_wake_ahmet_normal.wav,command,ARMED,Toros.
+edge_wake_emel_yavas.wav,command,ARMED,Toros.
+edge_wake_emel_normal.wav,command,ARMED,Toros.
+edge_wake_emel_hizli.wav,command,ARMED,Toros.
+edge_stop_dur_emel_yavas.wav,command,ESTOP,Dur!
+edge_stop_dur_emel_normal.wav,command,ESTOP,Dur!
+edge_stop_dur_emel_hizli.wav,command,ESTOP,Dur!
+edge_stop_durx3_ahmet_yavas.wav,command,ESTOP,Dur dur dur!
+edge_stop_durx3_ahmet_normal.wav,command,ESTOP,Dur dur dur!
+edge_stop_durx3_ahmet_hizli.wav,command,ESTOP,Dur dur dur!
+edge_stop_durx3_emel_yavas.wav,command,ESTOP,Dur dur dur!
+edge_stop_durx3_emel_normal.wav,command,ESTOP,Dur dur dur!
+edge_stop_durx3_emel_hizli.wav,command,ESTOP,Dur dur dur!
+edge_stop_vinc_ahmet_yavas.wav,command,ESTOP,Vinç dur.
+edge_stop_vinc_ahmet_normal.wav,command,ESTOP,Vinç dur.
+edge_stop_vinc_ahmet_hizli.wav,command,ESTOP,Vinç dur.
+edge_stop_vinc_emel_yavas.wav,command,ESTOP,Vinç dur.
+edge_stop_vinc_emel_normal.wav,command,ESTOP,Vinç dur.
+edge_stop_vinc_emel_hizli.wav,command,ESTOP,Vinç dur.
+edge_stop_toros_ahmet_yavas.wav,command,ESTOP,"Toros, dur."
+edge_stop_toros_ahmet_hizli.wav,command,ESTOP,"Toros, dur."
+edge_stop_toros_emel_yavas.wav,command,ESTOP,"Toros, dur."
+edge_stop_toros_emel_normal.wav,command,ESTOP,"Toros, dur."
+edge_stop_toros_emel_hizli.wav,command,ESTOP,"Toros, dur."
+edge_stop_durdur_ahmet_yavas.wav,command,ESTOP,Durdur!
+edge_stop_durdur_emel_yavas.wav,command,ESTOP,Durdur!
+edge_stop_durdur_emel_normal.wav,command,ESTOP,Durdur!
+edge_stop_durdur_emel_hizli.wav,command,ESTOP,Durdur!
+edge_stop_hemen_emel_yavas.wav,command,ESTOP,Hemen dur!
+edge_stop_hemen_emel_normal.wav,command,ESTOP,Hemen dur!
+edge_stop_hemen_emel_hizli.wav,command,ESTOP,Hemen dur!
+edge_stop_cumle_emel_yavas.wav,command,ESTOP,"Toros, kırmızı kasayı taşı, hayır dur!"
+edge_stop_cumle_emel_normal.wav,command,ESTOP,"Toros, kırmızı kasayı taşı, hayır dur!"
+edge_stop_cumle_emel_hizli.wav,command,ESTOP,"Toros, kırmızı kasayı taşı, hayır dur!"
+edge_ans_evet_emel_yavas.wav,answer,yes,Evet.
+edge_ans_evet_emel_normal.wav,answer,yes,Evet.
+edge_ans_evet_emel_hizli.wav,answer,yes,Evet.
+edge_ans_evet_onay_ahmet_hizli.wav,answer,yes,"Evet, onaylıyorum."
+edge_ans_evet_onay_emel_yavas.wav,answer,yes,"Evet, onaylıyorum."
+edge_ans_evet_onay_emel_normal.wav,answer,yes,"Evet, onaylıyorum."
+edge_ans_evet_onay_emel_hizli.wav,answer,yes,"Evet, onaylıyorum."
+edge_ans_tamam_emel_yavas.wav,answer,yes,Tamam.
+edge_ans_tamam_emel_normal.wav,answer,yes,Tamam.
+edge_ans_tamam_emel_hizli.wav,answer,yes,Tamam.
+edge_ans_hayir_ahmet_hizli.wav,answer,no,Hayır.
+edge_ans_hayir_emel_yavas.wav,answer,no,Hayır.
+edge_ans_hayir_emel_normal.wav,answer,no,Hayır.
+edge_ans_hayir_emel_hizli.wav,answer,no,Hayır.
+edge_ans_iptal_emel_yavas.wav,answer,no,İptal.
+edge_ans_iptal_emel_normal.wav,answer,no,İptal.
+edge_ans_iptal_emel_hizli.wav,answer,no,İptal.
+edge_ans_vazgec_ahmet_hizli.wav,answer,no,Vazgeç.
+edge_ans_vazgec_emel_yavas.wav,answer,no,Vazgeç.
+edge_ans_vazgec_emel_normal.wav,answer,no,Vazgeç.
+edge_ans_vazgec_emel_hizli.wav,answer,no,Vazgeç.
+edge_ans_dur_ahmet_normal.wav,answer,stop,Dur!
+edge_ans_dur_ahmet_hizli.wav,answer,stop,Dur!
+edge_ans_dur_emel_yavas.wav,answer,stop,Dur!
+edge_ans_dur_emel_normal.wav,answer,stop,Dur!
+edge_ans_dur_emel_hizli.wav,answer,stop,Dur!
+edge_neg_sakin_ahmet_yavas.wav,command,NONE,"Toros, sakın kırmızı kasayı taşıma."
+edge_neg_sakin_emel_yavas.wav,command,NONE,"Toros, sakın kırmızı kasayı taşıma."
+edge_neg_sakin_emel_normal.wav,command,NONE,"Toros, sakın kırmızı kasayı taşıma."
+edge_neg_sakin_emel_hizli.wav,command,NONE,"Toros, sakın kırmızı kasayı taşıma."
+edge_neg_gotur_emel_yavas.wav,command,NONE,"Toros, mavi kasayı depoya götürme."
+edge_neg_gotur_emel_normal.wav,command,NONE,"Toros, mavi kasayı depoya götürme."
+edge_neg_gotur_emel_hizli.wav,command,NONE,"Toros, mavi kasayı depoya götürme."
+edge_amb_two_loads_emel_yavas.wav,command,NONE,"Toros, kırmızı kasayı ve mavi kasayı depoya taşı."
+edge_amb_two_loads_emel_normal.wav,command,NONE,"Toros, kırmızı kasayı ve mavi kasayı depoya taşı."
+edge_amb_two_loads_emel_hizli.wav,command,NONE,"Toros, kırmızı kasayı ve mavi kasayı depoya taşı."
+edge_amb_two_areas_ahmet_normal.wav,command,NONE,"Toros, depoyu ve stoku kontrol et."
+edge_amb_two_areas_ahmet_hizli.wav,command,NONE,"Toros, depoyu ve stoku kontrol et."
+edge_amb_two_areas_emel_yavas.wav,command,NONE,"Toros, depoyu ve stoku kontrol et."
+edge_amb_two_areas_emel_normal.wav,command,NONE,"Toros, depoyu ve stoku kontrol et."
+edge_amb_two_areas_emel_hizli.wav,command,NONE,"Toros, depoyu ve stoku kontrol et."
+edge_question_emel_yavas.wav,command,NONE,"Toros, kırmızı kasa nerede?"
+edge_question_emel_normal.wav,command,NONE,"Toros, kırmızı kasa nerede?"
+edge_question_emel_hizli.wav,command,NONE,"Toros, kırmızı kasa nerede?"
+edge_chat_hava_ahmet_yavas.wav,command,NONE,Bugün hava çok güzel.
+edge_chat_hava_emel_yavas.wav,command,NONE,Bugün hava çok güzel.
+edge_chat_hava_emel_normal.wav,command,NONE,Bugün hava çok güzel.
+edge_chat_hava_emel_hizli.wav,command,NONE,Bugün hava çok güzel.
+edge_chat_durum_emel_yavas.wav,command,NONE,Durum raporu ver.
+edge_chat_durum_emel_normal.wav,command,NONE,Durum raporu ver.
+edge_chat_durum_emel_hizli.wav,command,NONE,Durum raporu ver.
+edge_chat_tasidik_emel_yavas.wav,command,NONE,Kırmızı kasayı depoya taşıdık mı?
+edge_chat_tasidik_emel_normal.wav,command,NONE,Kırmızı kasayı depoya taşıdık mı?
+edge_chat_tasidik_emel_hizli.wav,command,NONE,Kırmızı kasayı depoya taşıdık mı?
+edge_chat_saat_emel_yavas.wav,command,NONE,"Toros, saat kaç?"
+edge_chat_saat_emel_normal.wav,command,NONE,"Toros, saat kaç?"
+edge_chat_saat_emel_hizli.wav,command,NONE,"Toros, saat kaç?"
+edge_chat_yemek_emel_yavas.wav,command,NONE,Öğle yemeğine ne zaman çıkıyoruz?
+edge_chat_yemek_emel_normal.wav,command,NONE,Öğle yemeğine ne zaman çıkıyoruz?
+edge_chat_yemek_emel_hizli.wav,command,NONE,Öğle yemeğine ne zaman çıkıyoruz?
+edge_chat_mikser_ahmet_yavas.wav,command,NONE,Beton mikseri geldi mi?
+edge_chat_mikser_emel_yavas.wav,command,NONE,Beton mikseri geldi mi?
+edge_chat_mikser_emel_normal.wav,command,NONE,Beton mikseri geldi mi?
+edge_chat_mikser_emel_hizli.wav,command,NONE,Beton mikseri geldi mi?

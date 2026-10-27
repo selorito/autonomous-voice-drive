@@ -23,6 +23,8 @@ def lat_group(r):
         return "Onay cevabı (evet/hayır)"
     if r.get("cmd") == "ESTOP":
         return "ESTOP (dur)"
+    if r.get("t_confirm_ask"):
+        return "Komut -> soru -> CAN (onaylı)"
     if r.get("t_can_tx"):
         return "Komut -> CAN (onaysız)"
     return "CAN'e gitmeyen (wake/anlaşılmadı/yok sayıldı)"
@@ -50,6 +52,38 @@ def latency_report(rows, out=print):
                 own = f"+{pct(vals, 50):.0f}"
             out(f"  {label:<30}{pct(vals, 50):>7.0f}{pct(vals, 95):>7.0f}{max(vals):>7.0f}   {own}")
             prev = col
+        conf = [r for r in rs if r.get("t_answer_end") and r.get("t_confirm_ask")]
+        if conf:                                   # onayli akis: operatorun algiladigi iki bekleme
+            ask = [1000 * (float(r["t_confirm_ask"]) - float(r["t_speech_end"])) for r in conf]
+            ans = [1000 * (float(r["t_can_tx"]) - float(r["t_answer_end"])) for r in conf if r.get("t_can_tx")]
+            out(f"  {'onaylı: komut sonu -> soru':<30}{pct(ask, 50):>7.0f}{pct(ask, 95):>7.0f}{max(ask):>7.0f}")
+            if ans:
+                out(f"  {'onaylı: cevap sonu -> CAN':<30}{pct(ans, 50):>7.0f}{pct(ans, 95):>7.0f}{max(ans):>7.0f}")
+
+
+def noise_report(rows, out=print):
+    """bench_latency --results: profil ve gurultu kosuluna gore dogruluk / guvenlik / gecikme tablosu."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r["profile"], r["noise"])].append(r)
+
+    def order(k):
+        kind, _, db = k[1].partition(" ")
+        return (k[0], kind != "temiz", kind, -float(db.split()[0]) if db else 0)
+    out(f"{'profil':<12}{'gürültü':<16}{'n':>4}{'doğruluk':>10}{'yanlış eylem':>14}{'kaçan STOP':>12}"
+        f"{'yanlış STOP':>13}{'p50 ms':>8}{'p95 ms':>8}")
+    for key in sorted(groups, key=order):
+        rs = groups[key]
+        n = len(rs)
+        acc = sum(int(r["correct"]) for r in rs)
+        lat = [float(r["latency_ms"]) for r in rs if r.get("latency_ms") not in ("", None)]
+        stops = [r for r in rs if r["expected"] in ("ESTOP", "stop")]
+        p50, p95 = (f"{pct(lat, 50):.0f}", f"{pct(lat, 95):.0f}") if lat else ("-", "-")
+        acc_s = f"%{100 * acc / n:.0f}"
+        missed = f"{sum(int(r['missed_stop']) for r in rs)}/{len(stops)}"
+        false_action = sum(int(r["false_action"]) for r in rs)
+        false_stop = sum(int(r["false_stop"]) for r in rs)
+        out(f"{key[0]:<12}{key[1]:<16}{n:>4}{acc_s:>10}{false_action:>14}{missed:>12}{false_stop:>13}{p50:>8}{p95:>8}")
 
 
 def accuracy_report(rows):
@@ -106,7 +140,10 @@ if __name__ == "__main__":
     rows = list(csv.DictReader(open(path, encoding="utf-8")))
     if not rows:
         sys.exit(f"{path} bos")
-    if "t_speech_end" in rows[0]:
+    if "false_stop" in rows[0]:
+        print(f"Gürültü / profil raporu: {path}  (gecikme: karar veren konuşmanın sonundan CAN'e, ms)")
+        noise_report(rows)
+    elif "t_speech_end" in rows[0]:
         print(f"Gecikme raporu: {path}  (ms, konuşma sonundan itibaren)")
         latency_report(rows)
     else:
