@@ -70,14 +70,42 @@ yukler:
     slot: 3
     isimler: [beton blok, beton]
 
-engeller:           # statik binalar (ileride bom-carpisma kontrolu icin); alanlarin arkasinda
+engeller:           # statik sahne nesneleri: TEK KAYNAK. gen_world.py cizer, collision.py mesafe alanini cikarir
+                    # (crane/obstacles.py -> kutu/silindir primitifleri). Alan tabelalari alanlardan turetilir.
+                    # Agaclar ve cevre citi vincin erisiminin disinda (>35 m): sadece dekor, gen_world.py'de.
   atolye_binasi:
+    tip: bina
     x: -10.0
     y: 22.0
     boyut: [16.0, 8.0, 7.0]
     renk: "0.62 0.36 0.28 1"
   depo_binasi:
+    tip: bina
     x: 12.0
     y: -22.0
     boyut: [18.0, 9.0, 8.0]
     renk: "0.55 0.58 0.62 1"
+  ofis:
+    tip: bina
+    x: -44.0
+    y: 20.0
+    boyut: [12.0, 8.0, 6.0]
+    renk: "0.80 0.74 0.62 1"
+  hangar:
+    tip: hangar
+    x: 40.0
+    y: -26.0
+  konteynerler:
+    tip: konteyner
+    x: -44.0
+    y: -26.0
+  konteynerler_2:
+    tip: konteyner
+    x: 30.0
+    y: 26.0
+  direkler:           # yol kenari aydinlatma: x_bas..x_son arasi her `aralik` m'de, yolun iki yaninda
+    tip: direk_sirasi
+    x_bas: -48
+    x_son: 48
+    aralik: 16
+    y: 5.2

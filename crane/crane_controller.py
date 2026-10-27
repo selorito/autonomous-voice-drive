@@ -17,7 +17,9 @@ Durum: /crane/status (String, okunabilir metin)
        /crane/state  (String, JSON, 10 Hz: IDLE/BUSY/STOPPED, eklemler, kamyon konumu, kancadaki yuk)
        /crane/ack    (String, "<id> <KOD> <aciklama>": komutun sonuna " #<id>" eklenirse)
 Sonuc kodlari: OK, BUSY, UNKNOWN_LOAD, UNKNOWN_AREA, AREA_FULL, UNREACHABLE,
-               HOOK_OCCUPIED, HOOK_EMPTY, BAD_COMMAND
+               HOOK_OCCUPIED, HOOK_EMPTY, BAD_COMMAND, COLLISION
+Carpisma: her hareket collision.py (EDF + kapsul) ile kontrol edilir; carparsa diger yonden donme, sonra yuku
+yukseltip donme denenir; yol yoksa COLLISION ve carpisma noktasi Gazebo'da kirmizi kure ile gosterilir.
 Mikrofonsuz test:
     ros2 topic pub --once /crane/command std_msgs/msg/String "{data: 'MOVE kirmizi_kasa depo'}"
 """
@@ -34,10 +36,16 @@ from gazebo_msgs.srv import SetEntityState
 from rclpy.node import Node
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+from visualization_msgs.msg import Marker, MarkerArray
 
+import collision
 import crane_geometry as g
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+SAFE_LUFF = math.radians(70)         # carpisma kacinma: bom bu aciya dikleştirilip yuk yukseltilerek dondurulur
+MARKER_MODEL = "carpisma_isareti"    # gen_world: gizli kirmizi kure; ret aninda carpisma noktasina tasinir
+MARKER_SEC = 8.0
+PARK_OFFSETS = [0.0, 2.5, -2.5, 4.0, -4.0]   # alanin tam karsisi carpiyorsa kamyon bu kadar kaydirilir (m)
 RATE_HZ = 30.0
 LOAD_UPDATE_HZ = 15.0
 STATE_HZ = 10.0
@@ -52,9 +60,10 @@ SPEED_SCALE = float(os.environ.get("CRANE_SPEED", "2.0"))
 class CraneError(Exception):
     """Komut reddi: code makine tarafindan okunur (CAN ACK), mesaj insan icin."""
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, point=None):
         super().__init__(message)
         self.code = code
+        self.point = point                       # COLLISION: carpisma noktasi (dunya x, y, z)
 
 
 class Site:
@@ -93,16 +102,70 @@ class Site:
 
 
 class Plan:
-    """Gorev adimlarini uretir; planlanan durumu (kamyon konumu, ayaklar, kule acisi) adim adim izler."""
+    """Gorev adimlarini uretir; planlanan durumu (kamyon konumu, ayaklar, kule acisi) adim adim izler.
+    ctrl.edf varsa her hareket carpisma icin kontrol edilir (collision.py); carparsa once diger yonden donmeyi,
+    sonra bomu dikleştirip yuku yukseltip donmeyi dener; olmazsa COLLISION ile reddeder."""
 
     def __init__(self, ctrl):
         self.site = ctrl.site
         self.steps = []
         self.s = dict(ctrl.q)                    # planlanan durum
+        self.edf = getattr(ctrl, "edf", None)
+        attached = getattr(ctrl, "attached", None)
+        self.carry = self.site.loads[attached]["size"] if attached else None
+        self.ground = {}                         # planlanan durumda sahadaki yukler: ad -> (merkez, boyut)
+        for name, info in self.site.loads.items():
+            if info["area"] not in (None, DECK):  # kasadaki yuk kamyonun parcasi: kapsam disi
+                self._put(name, info["area"], info["slot"])
 
-    def move(self, target, text):
+    def _put(self, load, area, slot):
+        size = self.site.loads[load]["size"]
+        x, y = self.site.slot_xy(area, slot)
+        self.ground[load] = ((x, y, self.site.surface_z(area) + size[2] / 2), size)
+
+    def _collides(self, q0, target, ignore):
+        boxes = [(n, c, s) for n, (c, s) in self.ground.items() if n != ignore]
+        return collision.check_motion(self.edf, q0, target, self.carry, boxes)
+
+    def move(self, target, text, ignore=None):
+        """ignore: bu adimda engel sayilmayacak yuk (alinan / yeni birakilan yukun kendisi)."""
+        if self.edf is not None:
+            hit = self._collides(self.s, target, ignore)
+            if hit is not None:
+                self._detour(target, text, ignore, hit)
+                return
         self.steps.append(("move", dict(target), text))
         self.s.update(target)
+
+    def _detour(self, target, text, ignore, hit):
+        """Carpisan hareket icin alternatif: 1) diger yonden don, 2) yuku yukseltip don. Yoksa reddet."""
+        slews = []
+        if "slew" in target and abs(target["slew"] - self.s["slew"]) > 1e-3:
+            d = target["slew"] - self.s["slew"]
+            slews = [target["slew"] - math.copysign(2 * math.pi, d)]
+            alt = {**target, "slew": slews[0]}
+            if self._collides(self.s, alt, ignore) is None:
+                self.steps.append(("move", alt, text + " (diger yonden)"))
+                self.s.update(alt)
+                return
+            slews = [target["slew"]] + slews
+        for slew in slews:                       # bomu dikles: kanca/yuk yukselir, bom engelin ustunden gecer
+            via = {"luff": max(self.s["luff"], SAFE_LUFF), "hoist": g.HOIST_MIN}
+            seq = [(via, "yuk yukseltiliyor (engel)"), ({"slew": slew}, text + " (yuksekten)"),
+                   ({**target, "slew": slew}, text)]
+            q, ok = dict(self.s), True
+            for tgt, _ in seq:
+                if self._collides(q, tgt, ignore) is not None:
+                    ok = False
+                    break
+                q.update(tgt)
+            if ok:
+                for tgt, t in seq:
+                    self.steps.append(("move", dict(tgt), t))
+                    self.s.update(tgt)
+                return
+        raise CraneError("COLLISION", f"'{text}' {hit['obstacle'] if hit['obstacle'] != 'sahne' else 'engel'}e "
+                         f"carpar ({hit['link']}, bosluk {hit['clearance']:.2f} m)", point=hit["point"])
 
     def reachable(self, x, y):
         try:
@@ -115,7 +178,7 @@ class Plan:
         if self.s["outrig"] < 1.0:
             self.move({"outrig": 1.0}, "destek ayaklari aciliyor")
 
-    def drive_to(self, bx):
+    def drive_to(self, bx, note=""):
         if abs(bx - self.s["bx"]) < 0.01:
             self.deploy()
             return
@@ -123,8 +186,31 @@ class Plan:
         self.move({"hoist": g.HOIST_MIN}, "kanca kaldiriliyor")
         self.move({**g.STOW, "slew": slew0}, "bom surus pozuna aliniyor")
         self.move({"outrig": 0.0}, "destek ayaklari toplaniyor")
-        self.move({"bx": bx}, f"kamyon suruluyor ({bx:+.0f} m)")
+        self.move({"bx": bx}, f"kamyon suruluyor ({bx:+.0f} m){note}")
         self.deploy()
+
+    def _attempt(self, work):
+        """work()'u dene; carpisma ya da erisilemezlik olursa plani geri al. Doner: None (basarili) ya da hata."""
+        snap = (list(self.steps), dict(self.s), self.carry, dict(self.ground))
+        try:
+            work()
+            return None
+        except (CraneError, g.Unreachable) as e:
+            if isinstance(e, CraneError) and e.code != "COLLISION":
+                raise
+            self.steps, self.s, self.carry, self.ground = snap
+            return e
+
+    def visit(self, area, work):
+        """Alanin yanina park et ve work()'u yap. Tam karsisi carpiyorsa (orn. bom diregin ustunden geciyor)
+        kamyon PARK_OFFSETS kadar kaydirilip tekrar denenir."""
+        err = None
+        for off in PARK_OFFSETS:
+            note = f" (engelden kacinmak icin {off:+.1f} m kaydirildi)" if off else ""
+            err = self._attempt(lambda: (self.drive_to(self.site.park_x(area) + off, note), work()))
+            if err is None:
+                return
+        raise err if isinstance(err, CraneError) else CraneError("UNREACHABLE", str(err))
 
     def pick(self, load, area, slot):
         size = self.site.loads[load]["size"]
@@ -135,8 +221,10 @@ class Plan:
         self.move({"hoist": g.HOIST_MIN}, "kanca kaldiriliyor")
         self.move({**boom, "hoist": g.HOIST_MIN}, f"{load} ustune donuluyor")
         self.steps.append(("verify", (load, x, y), "kamera ile yuk dogrulaniyor"))
-        self.move({"hoist": h}, "kanca indiriliyor")
+        self.move({"hoist": h}, "kanca indiriliyor", ignore=load)
         self.steps.append(("attach", load, f"{load} baglandi"))
+        self.carry = size
+        self.ground.pop(load, None)
         self.move({"hoist": g.HOIST_MIN}, "yuk kaldiriliyor")
 
     def place(self, load, area, slot):
@@ -148,20 +236,20 @@ class Plan:
         self.move({**boom, "hoist": g.HOIST_MIN}, f"yuk {where} tasiniyor")
         self.move({"hoist": h}, "yuk indiriliyor")
         self.steps.append(("detach", (load, area, slot), f"{load} -> {where} birakildi"))
-        self.move({"hoist": g.HOIST_MIN}, "kanca kaldiriliyor")
+        self.carry = None
+        if area != DECK:
+            self._put(load, area, slot)
+        self.move({"hoist": g.HOIST_MIN}, "kanca kaldiriliyor", ignore=load)
 
     def deliver(self, load, area, slot):
         """Kancadaki yuku hedefe goturur; uzaksa kasa uzerinden aktarir."""
         x, y = self.site.slot_xy(area, slot)
-        if self.reachable(x, y):
-            self.place(load, area, slot)
+        if self.reachable(x, y) and self._attempt(lambda: self.place(load, area, slot)) is None:
             return
         if self.site.free_slot(DECK) is None:
             raise CraneError("UNREACHABLE", "hedef uzak ve kamyon kasasi dolu")
         self.place(load, DECK, 0)
-        self.drive_to(self.site.park_x(area))
-        self.pick(load, DECK, 0)
-        self.place(load, area, slot)
+        self.visit(area, lambda: (self.pick(load, DECK, 0), self.place(load, area, slot)))
 
     def fetch(self, load):
         """Yukun yanina git ve kancaya al."""
@@ -169,10 +257,11 @@ class Plan:
         if info["area"] == DECK:                 # (orn. STOP sonrasi kasada kalmis yuk)
             self.pick(load, DECK, 0)
             return
-        x, y = self.site.slot_xy(info["area"], info["slot"])
-        if not self.reachable(x, y):
-            self.drive_to(self.site.park_x(info["area"]))
-        self.pick(load, info["area"], info["slot"])
+        area, slot = info["area"], info["slot"]
+        x, y = self.site.slot_xy(area, slot)
+        if self.reachable(x, y) and self._attempt(lambda: self.pick(load, area, slot)) is None:
+            return
+        self.visit(area, lambda: self.pick(load, area, slot))
 
 
 class CraneController(Node):
@@ -188,6 +277,14 @@ class CraneController(Node):
         self.create_timer(1.0 / RATE_HZ, self.tick)
 
         self.site = Site(os.path.join(HERE, "sites.yaml"))
+        self.sites_raw = yaml.safe_load(open(os.path.join(HERE, "sites.yaml"), encoding="utf-8"))
+        try:
+            self.edf = collision.EDF.for_site(self.sites_raw, verbose=True)
+        except ImportError as e:                 # scipy yoksa: kontrolsuz calis ama uyar
+            self.edf = None
+            self.get_logger().error(f"carpisma kontrolu KAPALI: {e}")
+        self.marker_pub = self.create_publisher(MarkerArray, "/crane/collision_markers", 1)
+        self.marker_hide_at = None
         self.q = dict(g.HOME)                    # su anki durum (kamyon + eklemler)
         self.motion = None                       # (q_baslangic, q_hedef, t0, sure)
         self.tasks = deque()                     # sirayla yapilacak adimlar
@@ -241,6 +338,21 @@ class CraneController(Node):
         hx, hy, hz = g.hook_point(self.q)
         size = self.site.loads[self.attached]["size"]
         return hx, hy, hz - g.SLING - size[2]    # yuk modelinin orijini tabaninda
+
+    def show_collision(self, point, show=True):
+        """Carpisma noktasi: Gazebo'da kirmizi kure + RViz MarkerArray (/crane/collision_markers)."""
+        x, y, z = point if show else (0.0, 0.0, -20.0)
+        self.set_entity_pose(MARKER_MODEL, x, y, z, force=True)
+        m = Marker()
+        m.header.frame_id = "world"
+        m.ns, m.id, m.type = "carpisma", 0, Marker.SPHERE
+        m.action = Marker.ADD if show else Marker.DELETE
+        m.pose.position.x, m.pose.position.y, m.pose.position.z = float(x), float(y), float(z)
+        m.pose.orientation.w = 1.0
+        m.scale.x = m.scale.y = m.scale.z = 0.8
+        m.color.r, m.color.a = 1.0, 0.8
+        self.marker_pub.publish(MarkerArray(markers=[m]))
+        self.marker_hide_at = self.now() + MARKER_SEC if show else None
 
     def on_vision(self, msg):
         try:
@@ -317,6 +429,8 @@ class CraneController(Node):
                 return "BAD_COMMAND", "bilinmeyen komut"
         except (CraneError, g.Unreachable) as e:
             self.say(f"'{text}' reddedildi: {e}", warn=True)
+            if getattr(e, "point", None) is not None:
+                self.show_collision(e.point)
             return getattr(e, "code", "UNREACHABLE"), str(e)
         self.stopped = False
         self.tasks.extend(plan.steps)
@@ -403,6 +517,8 @@ class CraneController(Node):
 
     def tick(self):
         now = self.now()
+        if self.marker_hide_at is not None and now > self.marker_hide_at:
+            self.show_collision(None, show=False)
         if self.motion is not None:
             q0, q1, t0, T = self.motion
             u = min(1.0, (now - t0) / T)

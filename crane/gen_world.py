@@ -10,6 +10,7 @@ import os
 import yaml
 
 import crane_geometry as g
+import obstacles as ob
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SITES = yaml.safe_load(open(os.path.join(HERE, "sites.yaml"), encoding="utf-8"))
@@ -255,14 +256,15 @@ def ground_models():
 def area_models():
     out = ""
     for name, a in SITES["alanlar"].items():
-        side = 1 if a["y"] > 0 else -1             # tabela yoldan uzak kosede
+        sx, sy = ob.sign_xy(a)                     # tabela yoldan uzak kosede
+        tx, ty = sx - a["x"], sy - a["y"]
         body = box("zemin", (0, 0, 0.024), (6.0, 6.0, 0.006), CONCRETE)
         for k, (pos, size) in enumerate([((0, 3.0), (6.15, 0.15)), ((0, -3.0), (6.15, 0.15)),
                                          ((3.0, 0), (0.15, 6.15)), ((-3.0, 0), (0.15, 6.15))]):
             body += box(f"cizgi_{k}", (pos[0], pos[1], 0.029), (size[0], size[1], 0.004), PAINT)
-        body += cyl("direk", (3.6, side * 3.6, 1.5, 0, 0, 0), 0.07, 3.0, GREY)
-        body += box("tabela", (3.6, side * 3.6, 3.2), (2.2, 0.08, 1.0), a["renk"])
-        body += box("tabela_cerceve", (3.6, side * 3.6, 3.2), (2.3, 0.06, 1.1), DARK_GREY)
+        body += cyl("direk", (tx, ty, ob.SIGN_POLE_H / 2, 0, 0, 0), ob.SIGN_POLE_R, ob.SIGN_POLE_H, GREY)
+        body += box("tabela", (tx, ty, ob.SIGN_Z), (2.2, 0.08, 1.0), a["renk"])
+        body += box("tabela_cerceve", (tx, ty, ob.SIGN_Z), ob.SIGN_FRAME, DARK_GREY)
         out += static_model(f"alan_{name}", (a["x"], a["y"], 0), body)
         # yoldaki park yeri isareti (kamyonun duracagi yer)
         px = park_x(name)
@@ -300,10 +302,23 @@ def load_models():
     return out
 
 
+def collision_marker():
+    """Carpisma isareti: kirmizi yari saydam kure, baslangicta zeminin altinda. Kontrolcu bir hareketi
+    COLLISION ile reddedince set_entity_state ile carpisma noktasina tasir (crane_controller.show_collision)."""
+    body = sphere("kure", (0, 0, 0), 0.6, "1 0.05 0.05 0.75")
+    return f"""
+    <model name="carpisma_isareti"><pose>0 0 -20 0 0 0</pose>
+      <link name="link">
+        <kinematic>1</kinematic><gravity>0</gravity>{body}
+      </link>
+    </model>"""
+
+
 def building(name, x, y, size, color, door_side):
     bx, by, bz = size
     body = box("duvar", (0, 0, bz / 2), (bx, by, bz), color, collision=True)
-    body += box("cati", (0, 0, bz + 0.15), (bx + 0.6, by + 0.6, 0.3), DARK_GREY)
+    body += box("cati", (0, 0, bz + ob.ROOF_T / 2), (bx + ob.ROOF_OVERHANG, by + ob.ROOF_OVERHANG, ob.ROOF_T),
+                DARK_GREY)
     body += box("kapi", (0, door_side * (by / 2 + 0.02), 2.25), (5.0, 0.04, 4.5), DOOR)
     for k in range(int(bx // 3)):                   # pencere sirasi
         wx = -bx / 2 + 1.5 + 3 * k
@@ -314,38 +329,35 @@ def building(name, x, y, size, color, door_side):
 
 
 def scenery_models():
+    """Engeller sites.yaml'dan (tek kaynak, olculer obstacles.py); agac ve cit erisim disi dekor."""
     out = ""
-    for name, o in SITES.get("engeller", {}).items():
-        out += building(name, o["x"], o["y"], o["boyut"], o["renk"], 1 if o["y"] < 0 else -1)
-    out += building("ofis", -44.0, 20.0, (12.0, 8.0, 6.0), "0.80 0.74 0.62 1", -1)
-
-    # Kemer catili hangar
-    h = box("taban", (0, 0, 2.0), (24.0, 14.0, 4.0), "0.50 0.53 0.50 1", collision=True)
-    h += cyl("kemer", (0, 0, 4.0, 0, 1.5708, 0), 7.0, 24.0, "0.55 0.58 0.55 1")
-    h += box("hangar_kapi", (12.02, 0, 3.5), (0.04, 10.0, 7.0), DOOR)
-    out += static_model("hangar", (40.0, -26.0, 0), h)
-
-    # Konteyner yiginlari (alanlardan uzakta: kanca kamerasina girmesin)
     colors = ["0.70 0.35 0.15 1", "0.25 0.35 0.45 1", "0.30 0.45 0.30 1", "0.55 0.50 0.40 1"]
-    c = ""
-    k = 0
-    for row in range(3):
-        for lvl in range(2 if row != 1 else 3):
-            c += box(f"konteyner_{k}", (0, row * 2.6, 1.3 + lvl * 2.6), (6.1, 2.44, 2.59), colors[k % 4])
-            k += 1
-    out += static_model("konteynerler", (-44.0, -26.0, 0), c)
-    out += static_model("konteynerler_2", (30.0, 26.0, 0),
-                        c.replace('name="konteyner_', 'name="k2_'))
-
-    # Aydinlatma direkleri (yol kenari)
-    p = ""
-    for k, x in enumerate(range(-48, 49, 16)):
-        for side in (1, -1):
-            yy = side * 5.2
-            p += cyl(f"direk_{k}_{side}", (x, yy, 4.0, 0, 0, 0), 0.12, 8.0, GREY)
-            p += box(f"kol_{k}_{side}", (x, yy - side * 0.8, 7.9), (0.12, 1.6, 0.12), GREY)
-            p += box(f"lamba_{k}_{side}", (x, yy - side * 1.5, 7.8), (0.5, 0.3, 0.12), DARK_GREY)
-    out += static_model("direkler", (0, 0, 0), p)
+    n_containers = 0
+    for name, o in SITES.get("engeller", {}).items():
+        tip = o.get("tip", "bina")
+        if tip == "bina":
+            out += building(name, o["x"], o["y"], o["boyut"], o["renk"], 1 if o["y"] < 0 else -1)
+        elif tip == "hangar":                      # kemer catili hangar
+            sx, sy, sz = ob.HANGAR_BASE
+            h = box("taban", (0, 0, sz / 2), ob.HANGAR_BASE, "0.50 0.53 0.50 1", collision=True)
+            h += cyl("kemer", (0, 0, sz, 0, 1.5708, 0), ob.HANGAR_ARCH_R, sx, "0.55 0.58 0.55 1")
+            h += box("hangar_kapi", (sx / 2 + 0.02, 0, 3.5), (0.04, 10.0, 7.0), DOOR)
+            out += static_model(name, (o["x"], o["y"], 0), h)
+        elif tip == "konteyner":                   # alanlardan uzakta: kanca kamerasina girmesin
+            prefix = "konteyner_" if n_containers == 0 else f"k{n_containers + 1}_"
+            c = ""
+            for k, (dx, dy, dz) in enumerate(ob.container_layout()):
+                c += box(f"{prefix}{k}", (dx, dy, round(dz, 3)), ob.CONTAINER, colors[k % 4])
+            out += static_model(name, (o["x"], o["y"], 0), c)
+            n_containers += 1
+        elif tip == "direk_sirasi":                # aydinlatma direkleri (yol kenari)
+            p = ""
+            for i, (x, yy, side) in enumerate(ob.lamp_posts(o)):
+                k = i // 2
+                p += cyl(f"direk_{k}_{side}", (x, yy, ob.POLE_H / 2, 0, 0, 0), ob.POLE_R, ob.POLE_H, GREY)
+                p += box(f"kol_{k}_{side}", (x, yy - side * ob.ARM[1] / 2, ob.ARM_Z), ob.ARM, GREY)
+                p += box(f"lamba_{k}_{side}", (x, yy - side * 1.5, ob.LAMP_Z), ob.LAMP, DARK_GREY)
+            out += static_model(name, (0, 0, 0), p)
 
     # Agaclar (cevre)
     t = ""
@@ -404,6 +416,7 @@ def main():
 {scenery_models()}
 {crane_model()}
 {load_models()}
+{collision_marker()}
   </world>
 </sdf>
 """

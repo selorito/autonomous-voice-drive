@@ -74,12 +74,14 @@ NEEDS_CONFIRM = {"MOVE", "PICK", "PLACE"}           # yuk hareketi onay ister; H
 SONUC_SESLI = {"BUSY": "Vinç meşgul.", "UNKNOWN_LOAD": "Bu yükü tanımıyorum.", "UNKNOWN_AREA": "Bu alanı tanımıyorum.",
                "AREA_FULL": "Hedef alan dolu.", "UNREACHABLE": "Hedefe erişilemiyor.",
                "HOOK_OCCUPIED": "Kancada zaten yük var.", "HOOK_EMPTY": "Kancada yük yok.",
-               "BAD_COMMAND": "Geçersiz komut.", "DUPLICATE": "Bu komut zaten alındı."}
+               "BAD_COMMAND": "Geçersiz komut.", "DUPLICATE": "Bu komut zaten alındı.",
+               "COLLISION": "Bu hareket bir engele çarpar, yapılmadı."}
 
 SONUC = {"OK": "kabul edildi", "BUSY": "vinç meşgul", "UNKNOWN_LOAD": "bilinmeyen yük",
          "UNKNOWN_AREA": "bilinmeyen alan", "AREA_FULL": "alan dolu", "UNREACHABLE": "erişilemiyor",
          "HOOK_OCCUPIED": "kancada zaten yük var", "HOOK_EMPTY": "kancada yük yok",
-         "BAD_COMMAND": "geçersiz komut", "DUPLICATE": "tekrar eden komut"}
+         "BAD_COMMAND": "geçersiz komut", "DUPLICATE": "tekrar eden komut",
+         "COLLISION": "çarpışma: engel yolda (alternatif yol da yok)"}
 
 
 class VoiceECU:
