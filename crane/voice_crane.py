@@ -34,7 +34,7 @@ import yaml
 
 from crane_commands import parse_answer
 from fast_asr import says_stop, yonelme
-from hybrid import QUICK_CONF, decide, interpret
+from hybrid import CMD_CONF, QUICK_CONF, decide, interpret
 from latency import LatencyLog, NullLog
 from tts import Speaker
 
@@ -64,6 +64,8 @@ ASR_PROFILES["early"] = {**ASR_PROFILES["fast"], "early_silence_ms": 200}
 #   hybrid: early + Vosk hizli yol (crane/fast_asr.py). "dur" Vosk'tan aninda ESTOP; evet/hayir/wake Vosk yeterli;
 #           hareket komutu icin Vosk ve Whisper ayni komutu vermeli (crane/hybrid.py decide()).
 ASR_PROFILES["hybrid"] = {**ASR_PROFILES["early"], "vosk": True}
+#   hybrid_base: Whisper base (small yerine) -- sadece bench'te karsilastirma kolonu, varsayilan DEGIL
+ASR_PROFILES["hybrid_base"] = {**ASR_PROFILES["hybrid"], "model": "base"}
 ASR_PROFILE = "hybrid"
 LAT = NullLog()            # --latency-log verilince LatencyLog olur
 
@@ -323,7 +325,48 @@ def handle(ecu, text, gate=None, confirm=None, speak=None, vosk=None, beep=None)
             speak("İptal edildi." if ans == "no" else "Onay gelmedi, iptal edildi.")
             return
         print("  ✓ onaylandı")
+    send_command(ecu, r, speak)
 
+
+def handle_preconfirm(ecu, audio, vosk, transcribe, gate, confirm, speak):
+    """Onayli hareket, hizli akis: Vosk'un tam ve guvenli sonucuyla soru HEMEN sorulur; Whisper (200 ms
+    sessizlikte baslamis spekulatif cozum) soru okunurken biter. "evet" gelince iki taniyici yine uyusmali
+    (decide); uyusmazsa hareket yok. Operatorun algiladigi gecikme: komut -> soru ve evet -> hareket."""
+    import copy
+    gate_before = copy.copy(gate)                # Whisper metni, Vosk'unkiyle ayni kapi durumunda yorumlansin
+    v = interpret(vosk["text"], gate, vosk["conf"], complete=vosk["complete"])
+    gate.commit("ok")
+    r = v["r"]
+    desc = " ".join(str(x) for x in (r["cmd"], r.get("load"), r.get("area")) if x)
+    LAT.mark("t_parse")
+    LAT.set(status="ok", cmd=desc, decision="ASK: vosk (whisper soru sırasında)")
+    print(f"  vosk: '{v['text']}' (güven {v['conf']:.2f}) -> soru hemen, Whisper soru sırasında doğruluyor")
+    question, _ = describe(r)
+    ans = confirm(question)
+    text = transcribe(audio)                     # cogunlukla soru okunurken bitmis olur
+    LAT.mark("t_asr")
+    LAT.set(text=text)
+    d = decide(v, interpret(text, gate_before))
+    LAT.set(decision=f"ASK->{d['action']}: {d['reason']}")
+    if ans == "stop" or d["action"] == "ESTOP":
+        estop(ecu, speak)
+        return
+    if ans != "yes":
+        print(f"  ✗ {desc}: onay yok ({ans}) -> iptal, CAN'e bir şey gönderilmedi")
+        speak("İptal edildi." if ans == "no" else "Onay gelmedi, iptal edildi.")
+        return
+    if d["action"] != "SEND":
+        print(f"  ✗ onaylandı ama Whisper doğrulamadı ({d['reason']}) -> CAN'e bir şey gönderilmedi")
+        speak("Anlaşılmadı.")
+        return
+    print("  ✓ onaylandı, Whisper doğruladı")
+    send_command(ecu, d["result"], speak)
+
+
+def send_command(ecu, r, speak):
+    """Komutu CAN'e gonder, vincin cevabini soyle."""
+    desc = " ".join(str(v) for v in (r["cmd"], r.get("load"), r.get("area")) if v)
+    _, ok_text = describe(r)
     code = ecu.execute(r)
     if code is None:
         print(f"  ! {desc} gönderildi ama vinçten cevap yok "
@@ -337,11 +380,12 @@ def handle(ecu, text, gate=None, confirm=None, speak=None, vosk=None, beep=None)
         speak(SONUC_SESLI.get(code, "Komut reddedildi."))
 
 
-def _load_whisper(wake, opts):
+def _load_whisper(wake, opts, model_name=None):
     """Whisper'i yukler. Doner: ses -> metin fonksiyonu."""
     from faster_whisper import WhisperModel
     sys.path.insert(0, REPO_DIR)
     from voice_node import MODEL, DEVICE, COMPUTE, SR
+    MODEL = model_name or MODEL
     prompt = (f"{wake}, kırmızı kasayı depoya taşı, mavi kasa, beyaz kasa, beton blok, stok, depo, "
               "atölye, sevkiyat, al, bırak, koy, götür, vinci topla, dur, evet, hayır, iptal, onaylıyorum")
     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
@@ -353,9 +397,9 @@ def _load_whisper(wake, opts):
     return run
 
 
-def _whisper_worker(conn, wake, opts):
+def _whisper_worker(conn, wake, opts, model_name=None):
     """Ayri surec: ses al -> metin gonder."""
-    run = _load_whisper(wake, opts)
+    run = _load_whisper(wake, opts, model_name)
     conn.send("ready")
     while True:
         try:
@@ -373,30 +417,38 @@ def make_transcriber(wake="toros", profile=None, verbose=True):
     prof = ASR_PROFILES[profile or ASR_PROFILE]
     opts = prof["whisper"]
     print(f"Whisper yükleniyor ({WHISPER_THREADS} çekirdek; değiştirmek için WHISPER_THREADS=...) "
-          f"{'ayrı süreçte ' if prof['process'] else ''}{opts}")
+          f"{prof.get('model', 'small')} {'ayrı süreçte ' if prof['process'] else ''}{opts}")
     if prof["process"]:
         import multiprocessing as mp
         ctx = mp.get_context("spawn")            # temiz surec: ROS/CAN thread'leri kopyalanmaz
         conn, child = ctx.Pipe()
-        ctx.Process(target=_whisper_worker, args=(child, wake, opts), daemon=True).start()
+        ctx.Process(target=_whisper_worker, args=(child, wake, opts, prof.get("model")), daemon=True).start()
         if conn.recv() != "ready":
             raise RuntimeError("Whisper sureci baslamadi")
-        pending = []                             # spekulatif gonderilmis, sonucu henuz okunmamis sesler
+        pending = []                             # spekulatif gonderilmis, sonucu henuz okunmamis seslerin ozeti
+        done = {}                                # okunmus ama henuz istenmemis sonuclar (onay sorusu sirasinda)
+        key = lambda a: hash(a.tobytes())        # noqa: E731
 
         def prefetch(audio):
             if len(pending) < 2:
                 conn.send(audio)
-                pending.append(audio)
+                pending.append(key(audio))
 
         def run(audio):
+            k = key(audio)
+            if k in done:
+                return done.pop(k)
             while pending:                       # sonuclar gonderim sirasiyla gelir
                 sent, text = pending.pop(0), conn.recv()
-                if len(sent) == len(audio) and np.array_equal(sent, audio):
+                if sent == k:
                     return text
+                done[sent] = text
+                while len(done) > 4:
+                    done.pop(next(iter(done)))
             conn.send(audio)
             return conn.recv()
     else:
-        run = _load_whisper(wake, opts)
+        run = _load_whisper(wake, opts, prof.get("model"))
         prefetch = None
 
     def transcribe(audio):
@@ -474,6 +526,11 @@ def process_utterance(ecu, audio, timing, transcribe, gate, fast=None, confirm=N
             LAT.set(status="armed", cmd="NONE", decision=f"ARMED: {d['reason']}")
             print(f"  vosk: '{v['text']}' -> ◉ dinliyorum... (komutu söyle)")
             beep() if beep else speak("Dinliyorum.")
+            return
+        vi = interpret(v["text"], gate, v["conf"], complete=v["complete"])
+        if (confirm is not None and vi["status"] == "ok" and vi["r"]["cmd"] in NEEDS_CONFIRM
+                and v["complete"] and v["conf"] >= CMD_CONF):
+            handle_preconfirm(ecu, audio, v, transcribe, gate, confirm, speak)
             return
     text = transcribe(audio)
     LAT.mark("t_asr")
