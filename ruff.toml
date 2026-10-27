@@ -1,0 +1,9 @@
+line-length = 132
+target-version = "py310"
+# Dondurulmus TurtleBot demosu ve eski kopya lint disi (CLAUDE.md: dokunulmuyor)
+extend-exclude = ["voice_node.py", "motion_node.py", "whisper_test.py", "collect_test.py",
+                  "launch", "worlds", "models", "crane/voices", "crane/cache"]
+
+[lint]
+select = ["E", "F", "W"]
+ignore = ["E731"]          # kisa lambda atamalari bu kod tabaninda bilincli kullaniliyor

@@ -1,0 +1,12 @@
+# CI (ROS'suz): ses modeli/ROS gerektirmeyen testler icin
+numpy
+scipy
+pyyaml
+rapidfuzz
+cantools
+python-can
+onnxruntime
+faster-whisper
+sounddevice
+pytest
+ruff
