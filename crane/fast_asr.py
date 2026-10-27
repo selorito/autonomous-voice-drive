@@ -31,12 +31,16 @@ REPO_DIR = os.path.dirname(CRANE_DIR)
 MODEL_DIR = os.environ.get("VOSK_MODEL", os.path.join(REPO_DIR, "models", "vosk-model-small-tr-0.3"))
 SR = 16000
 STOP_SILENCE_MS = 160            # bu kadar sessizlikte Vosk sonucu alinir (STOP karari burada)
-STOP_CONF = 0.85                 # "dur" icin kelime guveni esigi
+STOP_CONF = 0.6                  # "dur" icin kelime guveni esigi (olcum: erkek sesi "dur dur dur" 0.45-0.76)
 STOP_CONF_TTS = 0.95             # vinc konusurken (yanki riski) daha siki
 KEEP_SEC = 30.0                  # sonuclar bu kadar sure tutulur
 COVER_SEC = 0.25                 # Vosk'un son kelimesi konusma sonundan en fazla bu kadar once bitmeli
 
 # ---------------- Sozluk (Turkce ek uretimi) ----------------
+# Tuzak kelimeler: kisitli sozluk sesi en yakin kelimeye zorlar. "Durum raporu ver" sozlukte yokken "durun"
+# (STOP) duyuluyordu (olcum: 3/3 yanlis STOP). "dur" ile baslayan siradan kelimeler sozlukte olunca Vosk onlari secer.
+# Elle liste kuralina bilincli istisna: modelin sozlugu disaridan okunamiyor, bu kelimeler komut degil.
+TUZAK = {"durum", "durumu", "durumda", "durak", "durağa", "duruş", "durdu"}
 UNLU = "aeıioöuü"
 KALIN = "aıou"
 SERT = "fstkçşhp"                # fıstıkçı şahap: -dan/-tan, -da/-ta
@@ -84,6 +88,7 @@ def vocabulary(wake="toros"):
     for w in [wake.lower()] + ([wake[:-1] + cc.YUMUSAMA[wake[-1]]] if wake[-1] in cc.YUMUSAMA else []):
         words |= ekli_haller(w) if w == wake.lower() else {w}
     words |= cc.STOP | cc.TASI | cc.KOY | cc.AL | cc.TOPLA | cc.OLUMSUZ | cc.EVET | cc.HAYIR
+    words |= TUZAK
     for table in (cc.LOADS, cc.AREAS):
         for names in table.values():
             for name in names:
@@ -164,11 +169,12 @@ class FastPath(threading.Thread):
 
     def __init__(self, listener, vosk_asr, on_stop, self_speech=lambda: (False, False)):
         super().__init__(daemon=True)
-        from audio_listener import CHUNK, StreamingVAD
+        from audio_listener import CHUNK, LevelGate, StreamingVAD
         self.q = queue.Queue()
         listener.taps.append(self.q)
         self.vosk, self.on_stop, self.self_speech = vosk_asr, on_stop, self_speech
         self.vad = StreamingVAD()
+        self.gate = LevelGate()
         self.chunk_sec = CHUNK / SR
         self.stop_chunks = int(STOP_SILENCE_MS / 1000 / self.chunk_sec)
         self.results = deque()           # (t_bas, t_son, sonuc)
@@ -195,7 +201,7 @@ class FastPath(threading.Thread):
             speaking_tts, tts_has_stop = self.self_speech()
             self.during_tts = self.during_tts or speaking_tts
             self.tts_had_stop = self.tts_had_stop or tts_has_stop
-            p = self.vad(chunk)
+            p = self.gate(chunk, self.vad(chunk))
             self.marks.append((self.samples, t - self.chunk_sec))
             self.samples += len(chunk)
             res = self.vosk.feed(chunk)

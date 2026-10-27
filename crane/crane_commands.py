@@ -25,6 +25,15 @@ ESIK = 85
 EK_PAYI = 6
 
 STOP = {"dur", "durun", "dursun", "durdur", "stop"}
+# Whisper gurultude "dur"u bitisik ("hemen dur" -> "emendur") ya da sertlesmis ("vinç dur" -> "vinci tur") yazar.
+# Bunlar da STOP sayilir; "doğrudur" gibi yanlis durdurma guvenli taraftir (kural 1).
+STOP_SERT = {"tur", "turun", "tursun"}
+
+
+def has_stop(words):
+    return any(w in STOP or w in STOP_SERT or (len(w) > 3 and w.endswith("dur")) for w in words)
+
+
 TASI = {"taşı", "taşıyın", "götür", "götürün", "aktar", "aktarın", "naklet"}
 KOY = {"koy", "koyun", "bırak", "bırakın", "yerleştir", "yerleştirin", "indir", "indirin"}
 AL = {"al", "alın", "kaldır", "kaldırın", "tut", "bağla"}
@@ -82,7 +91,7 @@ def parse(text, loads=None, areas=None):
     ws = set(words)
     if not words:
         return {"cmd": None, "reason": "boş"}
-    if STOP & ws:
+    if has_stop(ws):
         return {"cmd": "ESTOP"}
     if OLUMSUZ & ws:
         return {"cmd": None, "reason": "olumsuz cümle"}
@@ -120,7 +129,7 @@ def parse_answer(text):
     """Onay sorusuna cevap -> 'yes' | 'no' | 'stop' | None (anlasilmadi).
     'dur' her zaman 'stop'; hem evet hem hayir iceren cumle belirsiz sayilir."""
     words = set(normalize(text).split())
-    if STOP & words:
+    if has_stop(words):
         return "stop"
     yes, no = bool(EVET & words), bool(HAYIR & words)
     if yes and not no:

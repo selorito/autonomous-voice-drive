@@ -278,16 +278,17 @@ def make_voice_confirm(utt, transcribe, speak, timeout=CONFIRM_SEC, timing=lambd
     return confirm
 
 
-def handle(ecu, text, gate=None, confirm=None, speak=None, vosk=None, beep=None):
+def handle(ecu, text, gate=None, confirm=None, speak=None, vosk=None, beep=None, hybrid=False):
     """Bir cumleyi isler. gate: wake word kapisi (surekli mod). confirm(soru) -> 'yes'|'no'|'stop'|'timeout'.
     vosk: hizli yolun ayni konusma icin sonucu {"text", "conf"} -> karar hybrid.decide() ile (iki taniyici uyusmali).
+    hybrid: hizli yol acik -> hareket icin iki bagimsiz kontrol sart (iki taniyici ya da taniyici + sesli onay).
     beep: sadece wake word denince "Dinliyorum." yerine kisa bip."""
     speak = speak or (lambda t: print(f"  🔊 {t}"))
     if not text.strip() and not (vosk and vosk["text"]):   # bos Enter / sessiz kayit: hicbir sey yapma
         return
     w = interpret(text, gate)
     v = interpret(vosk["text"], gate, vosk["conf"], complete=vosk.get("complete", True)) if vosk and vosk["text"] else None
-    d = decide(v, w)
+    d = decide(v, w, two_checks=hybrid, operator_confirms=confirm is not None)
     if gate is not None:
         gate.commit({"ESTOP": "stop", "ARMED": "armed", "SEND": "ok"}.get(d["action"], w["status"]))
     LAT.mark("t_parse")
@@ -388,8 +389,10 @@ def _load_whisper(wake, opts, model_name=None):
     sys.path.insert(0, REPO_DIR)
     from voice_node import MODEL, DEVICE, COMPUTE, SR
     MODEL = model_name or MODEL
-    prompt = (f"{wake}, kırmızı kasayı depoya taşı, mavi kasa, beyaz kasa, beton blok, stok, depo, "
-              "atölye, sevkiyat, al, bırak, koy, götür, vinci topla, dur, evet, hayır, iptal, onaylıyorum")
+    # Sadece isimler: tam komut cumlesi ya da "dur/iptal" yazilirsa Whisper gurultude onlari uyduruyor
+    # (olcum: motor 5 dB'de "kırmızı kasa nerede" -> "kırmızı kasayı depoya taşı"; "Toros." -> "iptal, dur, dur").
+    prompt = (f"{wake.capitalize()}. Yükler: {', '.join(LOAD_SAY.values())}. "
+              f"Alanlar: {', '.join(AREA_SAY.values())}.")
     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
     model.transcribe(np.zeros(SR, dtype=np.float32), language="tr")
 
@@ -537,7 +540,7 @@ def process_utterance(ecu, audio, timing, transcribe, gate, fast=None, confirm=N
     text = transcribe(audio)
     LAT.mark("t_asr")
     LAT.set(text=text)
-    handle(ecu, text, gate, confirm=confirm, speak=speak, vosk=v, beep=beep)
+    handle(ecu, text, gate, confirm=confirm, speak=speak, vosk=v, beep=beep, hybrid=fast is not None)
 
 
 def main():

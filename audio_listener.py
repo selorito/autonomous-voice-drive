@@ -58,21 +58,43 @@ class StreamingVAD:
         return float(np.asarray(prob).reshape(-1)[0])
 
 
+class LevelGate:
+    """Arka plan seviyesine gore konusma kapisi. Silero insan sesini seviyeden bagimsiz 'konusma' sayar: arkada
+    surekli konusan insanlar (ugultu) varsa VAD hic dusmez ve konusma ancak max_speech_s'de kesilir. Kapi: son
+    window_s'nin pct. yuzdelik RMS'i arka plan; bundan gate_db yukarida olmayan parca icin VAD olasiligi 0 sayilir.
+    Kapi SADECE arka plan da konusmaya benziyorsa (pencerenin pct. yuzdelik VAD olasiligi >= active_p) devrededir:
+    sessiz ortamda ve motor gurultusunde kapali (olcum: acik kalinca motor 10 dB'de erkek sesinin kisa "Dur!"u
+    kayboluyordu). Olcum (tests/audio, 205 dosya): ugultu 20/10 dB'de dogru segment 42 -> 180, 1 -> 172."""
+
+    def __init__(self, gate_db=4.0, window_s=4.0, pct=30, active_p=0.3):
+        n = int(window_s * SR / CHUNK)
+        self.levels, self.probs = deque(maxlen=n), deque(maxlen=n)
+        self.k, self.pct, self.active_p = 10 ** (gate_db / 20), pct, active_p
+
+    def __call__(self, chunk, p):
+        rms = float(np.sqrt(np.mean(np.square(chunk)))) + 1e-9
+        self.levels.append(rms)
+        self.probs.append(p)
+        if len(self.levels) < 15 or np.percentile(self.probs, self.pct) < self.active_p:
+            return p
+        return p if rms >= np.percentile(self.levels, self.pct) * self.k else 0.0
+
+
 class Segmenter:
     """VAD olasiliklarindan konusma baslangic/bitisini bulur (histerezisli durum makinesi).
 
     threshold     : konusma basladi esigi
     neg_threshold : konusma bitti esigi (daha dusuk -> kelime aralarindaki kisa dususlerde kesmez)
     min_silence_ms: bu kadar sessizlik -> konusma bitti
-    min_speech_ms : bundan kisa sesler (oksuruk, tik) atilir
+    min_speech_ms : bundan kisa sesler (oksuruk, tik) atilir. 150: kisa "Dur!" (erkek sesi ~190 ms) 250'de atiliyordu
     pre_roll_ms   : baslangictan once tutulan ses (ilk hece kesilmesin)
     max_speech_s  : bundan uzun konusma zorla kesilir
     early_silence_ms: bu kadar sessizlikte on_early(ses) cagrilir (spekulatif ASR). Konusma min_silence'a kadar
                     yeniden baslamazsa teslim edilen ses on_early'ye verilenle AYNIDIR (last_timing["early"] = True).
     """
 
-    def __init__(self, threshold=0.5, neg_threshold=0.35, min_silence_ms=600, min_speech_ms=250,
-                 pre_roll_ms=300, max_speech_s=8.0, early_silence_ms=None):
+    def __init__(self, threshold=0.5, neg_threshold=0.35, min_silence_ms=600, min_speech_ms=150,
+                 pre_roll_ms=300, max_speech_s=8.0, early_silence_ms=None, level_gate=True):
         ms = 1000 * CHUNK / SR
         self.threshold, self.neg_threshold = threshold, neg_threshold
         self.min_silence = int(min_silence_ms / ms)
@@ -82,6 +104,7 @@ class Segmenter:
         self.max_chunks = int(max_speech_s * 1000 / ms)
         self.pre_roll = deque(maxlen=int(pre_roll_ms / ms))
         self.vad = StreamingVAD()
+        self.gate = LevelGate() if level_gate else (lambda chunk, p: p)
         self.last_timing = {}            # son teslim edilen konusmanin zaman damgalari (gecikme olcumu)
         self._reset()
 
@@ -98,7 +121,7 @@ class Segmenter:
         t: parcanin geldigi an (time.monotonic). Konusma teslim edilince self.last_timing dolar:
         t_speech_end = son konusmali parcanin geldigi an, t_segment = konusmanin teslim edildigi an."""
         t = time.monotonic() if t is None else t
-        p = self.vad(chunk)
+        p = self.gate(chunk, self.vad(chunk))
         if not self.speaking:
             self.pre_roll.append(chunk)
             if p >= self.threshold:
@@ -148,7 +171,7 @@ class SpeechListener:
         self.taps = []                   # ek kuyruklar (orn. Vosk hizli yolu): paused iken de ses alirlar (barge-in)
 
     def _callback(self, indata, frames, t, status):
-        item = (indata[:, 0].copy(), time.monotonic())
+        item = (indata[:, 0].copy(), t if isinstance(t, float) else time.monotonic())   # FileStream: sesin zamani
         for tap in self.taps:
             tap.put(item)
         if not self.paused:
@@ -215,9 +238,11 @@ class FileStream:
         for i in range(len(self.audio) // CHUNK):
             if self._stop:
                 break
-            if self.realtime:                      # parca, sonu "kaydedildigi" anda gelir
-                time.sleep(max(0.0, t0 + (i + 1) * CHUNK / SR - time.monotonic()))
-            self.listener._callback(self.audio[i * CHUNK:(i + 1) * CHUNK, None], CHUNK, None, None)
+            t = t0 + (i + 1) * CHUNK / SR          # parca, sonu "kaydedildigi" anda gelir
+            if self.realtime:
+                time.sleep(max(0.0, t - time.monotonic()))
+            # gercek zamanli degilse de zaman damgasi sesin kendi zamani: konusma sonu/kapsama kontrolleri dogru kalsin
+            self.listener._callback(self.audio[i * CHUNK:(i + 1) * CHUNK, None], CHUNK, t, None)
         self.done = True
 
     def __enter__(self):

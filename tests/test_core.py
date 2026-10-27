@@ -24,6 +24,8 @@ DB = cantools.database.load_file(os.path.join(CRANE, "can", "crane.dbc"))
     ("vinci topla", {"cmd": "HOME"}),
     ("dur", {"cmd": "ESTOP"}),
     ("kırmızı kasayı taşı hayır dur", {"cmd": "ESTOP"}),                      # dur her yerde
+    ("emendur", {"cmd": "ESTOP"}),                                             # Whisper gurultude: "hemen dur"
+    ("vinci tur", {"cmd": "ESTOP"}),                                           # sertlesme: "vinç dur"
 ])
 def test_parse_commands(text, expected):
     assert parse(text) == expected

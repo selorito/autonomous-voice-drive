@@ -13,13 +13,15 @@ Kurallar (guvenlik kurali 1-3 ile tutarli):
   hareket  : Vosk ve Whisper AYNI komutu verirse -> SEND.
              Farkli komut, ya da Vosk komut verip Whisper vermezse -> REJECT (hicbir sey gonderilmez).
              Vosk komut vermedi: Vosk emin ve "olumsuz/belirsiz" dediyse -> REJECT; Vosk emin degilse (sozluk disi
-             kelime, dusuk guven) Whisper tek basina karar verir (eski davranis, dogruluk dusmesin).
+             kelime, dusuk guven) Whisper'in komutu ancak operator sesli onay verecekse gecer; onaysiz -> REJECT.
+             Yani hareket icin her zaman IKI bagimsiz kontrol: iki taniyici, ya da taniyici + operatorun "evet"i.
   Whisper henuz bitmediyse ve STOP/wake degilse -> WAIT.
 """
 from crane_commands import parse
 
 MOTION = {"MOVE", "PICK", "PLACE", "HOME"}
-STOP_CONF = 0.85
+CONFIRMED = {"MOVE", "PICK", "PLACE"}                # sesli onay sorulan komutlar (voice_crane.NEEDS_CONFIRM)
+STOP_CONF = 0.6                  # tests/audio olcumu: 0.85 -> 0.6 temizde STOP 34/41 -> 37/41, yanlis STOP ayni
 QUICK_CONF = 0.85
 CMD_CONF = 0.85
 
@@ -41,7 +43,11 @@ def _key(r):
     return (r.get("cmd"), r.get("load"), r.get("area"))
 
 
-def decide(vosk, whisper):
+def decide(vosk, whisper, two_checks=True, operator_confirms=False):
+    """two_checks: hibrit mod (Vosk var) -> hareket icin iki bagimsiz kontrol sart: iki taniyici ayni komutu
+    vermeli, ya da Whisper'in komutundan sonra operator sesli onay verecek (operator_confirms, MOVE/PICK/PLACE).
+    Olcum (tests/audio, motor 5 dB): Whisper tek basina "götürme"yi "götür", "kırmızı kasa nerede"yi
+    "kırmızı kasayı depoya taşı" duydu -> tek taniyiciyla hareket yanlis eylem uretti."""
     v_stop = vosk is not None and vosk["r"]["cmd"] == "ESTOP" and vosk["conf"] >= STOP_CONF
     w_stop = whisper is not None and whisper["r"]["cmd"] == "ESTOP"
     if v_stop or w_stop:
@@ -67,7 +73,11 @@ def decide(vosk, whisper):
         vosk_sure = vosk is not None and vosk["conf"] >= CMD_CONF and vosk["status"] == "ok" and vosk["r"]["cmd"] is None
         if vosk_sure and vosk["r"].get("reason", "").startswith(("olumsuz", "birden fazla")):
             return {"action": "REJECT", "result": None, "reason": f"vosk: {vosk['r']['reason']}"}
-        return {"action": "SEND", "result": whisper["r"], "reason": "whisper (vosk emin değil)"}
+        if not two_checks:                           # tek taniyicili mod (Vosk yok): eski davranis
+            return {"action": "SEND", "result": whisper["r"], "reason": "whisper"}
+        if operator_confirms and w_cmd in CONFIRMED:  # ikinci kontrol: operatorun sesli "evet"i
+            return {"action": "SEND", "result": whisper["r"], "reason": "whisper + operatör onayı (vosk emin değil)"}
+        return {"action": "REJECT", "result": None, "reason": "tek tanıyıcı duydu, ikinci kontrol yok (vosk emin değil)"}
 
     if whisper["status"] == "armed" or (vosk is not None and vosk["status"] == "armed" and whisper["status"] != "ok"):
         return {"action": "ARMED", "result": None, "reason": "sadece wake word"}
