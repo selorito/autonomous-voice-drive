@@ -389,9 +389,10 @@ def _load_whisper(wake, opts, model_name=None):
     sys.path.insert(0, REPO_DIR)
     from voice_node import MODEL, DEVICE, COMPUTE, SR
     MODEL = model_name or MODEL
-    # Sadece isimler: tam komut cumlesi ya da "dur/iptal" yazilirsa Whisper gurultude onlari uyduruyor
-    # (olcum: motor 5 dB'de "kırmızı kasa nerede" -> "kırmızı kasayı depoya taşı"; "Toros." -> "iptal, dur, dur").
-    prompt = (f"{wake.capitalize()}. Yükler: {', '.join(LOAD_SAY.values())}. "
+    # Isimler + "Dur.": tam komut cumlesi ya da "iptal" yazilirsa Whisper gurultude onlari uyduruyor (olcum: motor
+    # 5 dB'de "kırmızı kasa nerede" -> "kırmızı kasayı depoya taşı" = yanlis eylem). "Dur." kalir: olmadan erkek
+    # sesinin kisa "Dur!"u "Bıdık/Buzuk" duyuluyordu (0/3 -> 3/3); sizarsa sonucu yanlis durdurma, guvenli taraf.
+    prompt = (f"{wake.capitalize()}. Dur. Yükler: {', '.join(LOAD_SAY.values())}. "
               f"Alanlar: {', '.join(AREA_SAY.values())}.")
     model = WhisperModel(MODEL, device=DEVICE, compute_type=COMPUTE, cpu_threads=WHISPER_THREADS)
     model.transcribe(np.zeros(SR, dtype=np.float32), language="tr")
