@@ -202,7 +202,7 @@ def main():
     transcribe = vc.make_transcriber("toros", args.profile, verbose=bool(os.environ.get("BENCH_VERBOSE")))
     listener = vc.make_listener(transcribe, args.profile)
     fast = vc.make_fast_path(listener, ecu, "toros", args.profile)
-    confirm = make_bench_confirm(listener, transcribe, fast, load_wav(args.confirm)) if args.confirm else None
+    confirm = make_bench_confirm(listener, transcribe, fast, padded(load_wav(args.confirm))) if args.confirm else None
 
     n_ok = n_false = n_missed = n_fstop = n = 0
     results = []

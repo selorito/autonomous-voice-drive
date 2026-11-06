@@ -31,13 +31,17 @@ Kanca kamerası ─► crane/vision_node.py (+ vision_core.py) ─► /crane/vis
 
 | Dosya | Görev |
 |---|---|
-| `audio_listener.py` | `StreamingVAD`, `Segmenter` (min_silence 600 ms, pre_roll 300 ms, max 8 s), `SpeechListener`, `WakeGate`, `FileStream` (wav'ı mikrofon gibi besler) |
+| `audio_listener.py` | `StreamingVAD`, `LevelGate` (uğultuya karşı), `Segmenter` (min_silence profilde 500 ms, min_speech 150 ms, pre_roll 300 ms, max 8 s), `SpeechListener` (+ `taps`), `WakeGate` (`peek`/`commit`), `FileStream` |
+| `crane/fast_asr.py` | Vosk hızlı yol: sözlük `sites.yaml`'dan üretilir, "dur" duyulunca ana döngüyü beklemeden ESTOP, TTS sırasında da dinler |
+| `crane/hybrid.py` | `decide(vosk, whisper)`: hareket için iki bağımsız kontrol (iki tanıyıcı ya da tanıyıcı + sesli onay) |
+| `crane/collision.py`, `obstacles.py` | EDF + kapsül çarpışma kontrolü; engeller `sites.yaml`'da (tek kaynak) |
+| `tests/` | pytest (ROS stub'ları `tests/ros_stubs.py`), `tests/audio/` ses seti + `noise.py` |
 | `crane/voice_crane.py` | Sürekli dinleme (varsayılan), `--ptt`, `--text`, `--no-confirm`, `--no-tts`, `--latency-log`, `--asr-profile`. `handle()`, `make_voice_confirm()`, `OLAY_SESLI`, `ASR_PROFILES` |
 | `crane/latency.py` | Aşama aşama zaman damgası (`t_speech_end` … `t_motion`) → CSV |
 | `crane/bench_latency.py` | `tests/audio` setini gerçek zamanlı besler, gecikme + doğruluk ölçer (`--load N` ile CPU yükü) |
 | `tests/audio/` | `manifest.csv` + `make_synthetic.py` (Piper ile sentetik set); wav'lar git'e girmez |
 | `crane/crane_commands.py` | `parse()`, `parse_answer()` (evet/hayır/dur) |
-| `crane/tts.py` | Önceden kaydedilmiş cümleler (`crane/voices/phrases/index.json`); yedek olarak Piper. Konuşurken mikrofonu **durdurur** |
+| `crane/tts.py` | Önceden kaydedilmiş cümleler (`crane/voices/phrases/index.json`); yedek olarak Piper. Konuşurken ana hattı durdurur, hızlı yol dinlemeye devam eder (barge-in); `beep()`, `stop()` |
 | `crane/gen_phrases.py` | Cümleleri ElevenLabs/OpenAI/edge ile bir kez üretir |
 | `crane/crane_geometry.py` | **Tek ölçü kaynağı.** Kamyon, bom, IK (`boom_above`, `hoist_for`), kamera pozu |
 | `crane/sites.yaml` | Alanlar, yükler, engeller (binalar); CAN ID'leri DBC ile eşleşmeli |
@@ -59,7 +63,8 @@ python3 crane/bench_latency.py --latency-log out.csv && python3 report.py out.cs
 ```
 Ortam değişkenleri:
 - `CRANE_SPEED` (varsayılan 2): vincin hız çarpanı.
-- `WHISPER_THREADS`: Whisper'ın kullanacağı çekirdek sayısı (varsayılan çekirdeklerin yarısı).
+- `WHISPER_THREADS`: Whisper'ın kullanacağı çekirdek sayısı (varsayılan 6; Gazebo açıkken ölçülüp güncellenecek).
+- `VOSK_MODEL`: Vosk model klasörü (varsayılan `models/vosk-model-small-tr-0.3`).
 - `GAZEBO_MODEL_DATABASE_URI=""`: launch dosyası zaten ayarlıyor.
 
 ## Bilinen tuzaklar (daha önce yaşandı)
@@ -70,7 +75,11 @@ Ortam değişkenleri:
 - Gazebo çalışırken CPU dolu olur ve Whisper yavaşlar. Gecikme ölçümlerini **Gazebo açıkken** yap.
 - `sites.yaml`'a yeni bir yük eklenirse `crane.dbc` VAL_ tablosu da güncellenmeli. Köprü açılışta ikisini karşılaştırır.
 - `crane/voices/` ve `*.wav` git'e girmez.
-- Whisper `initial_prompt`'undaki kelimeler kısa/belirsiz seste metne sızabilir ("Toros." → "iptal, dur, dur").
+- Whisper `initial_prompt`'undaki kelimeler kısa/belirsiz seste metne sızabilir ("Toros." → "iptal, dur, dur";
+  gürültüde "kırmızı kasa nerede" → "kırmızı kasayı depoya taşı"). Prompt'a tam komut cümlesi yazma.
+- Gecikme ölçmeden önce güç profiline bak: `powerprofilesctl get` → `power-saver` iken CPU ~800 MHz'e kilitlenir,
+  Whisper 5 kat yavaşlar.
+- Repo kökündeki `crane_controller.py` eski bir kopya; asıl dosya `crane/crane_controller.py`.
 
 ## Değişmez güvenlik kuralları (bozan değişiklik kabul edilmez)
 1. **"dur" wake word istemez** ve her durumda en yüksek önceliktir: ESTOP 0x010, CAN'deki en küçük ID.
