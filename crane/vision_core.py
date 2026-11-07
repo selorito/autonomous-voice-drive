@@ -22,12 +22,17 @@ F = (g.CAM_W / 2) / math.tan(g.CAM_HFOV / 2)          # odak uzakligi (piksel)
 CX, CY = g.CAM_W / 2, g.CAM_H / 2
 
 BRIGHT_V = 0.38 * 255         # bundan parlak = nesne (zemin ~0.33, golgede ~0.23; beton blok golgede ~0.45)
+BRIGHT_REL = 1.6              # karanlik sahnede esik: zemin medyaninin bu kati (Gazebo: beton blok/zemin ~2.0)
+BRIGHT_MIN_V = 0.2 * 255
 SAT_COLOR = 0.35 * 255        # bundan doygun = renkli
 WHITE_V = 0.85 * 255          # yedek: cevre olculemezse mutlak esik (beton ~0.64, beyaz ~1.0)
 WHITE_RATIO = 2.6             # asil kural: yuk / cevre zemin parlakligi. Golgeden bagimsiz:
                               #   beyaz kasa 3.0-3.6, beton blok 1.9-2.3 (gunes ya da golge fark etmez)
 DECK_RATIO = 0.82             # kamyon kasasinda: yuk / sari kasa parlakligi (beyaz ~1.0, beton ~0.64)
-BG_MIN_V = 0.21 * 255         # oran sadece beton alan / asfalt zeminde (yol daha koyu, ~0.19)
+BG_MIN_V = 0.12 * 255         # oran sadece zemin olculebiliyorsa (cok koyu/siyah degilse). Gazebo olcumu: stok
+                              # alani betonu V~40-46, beyaz kasa ~167, beton blok ~90 -> oran 3.7-4.2 / ~2.0.
+                              # Eski 0.21 (53) gercek zeminin ustundeydi: beyaz kasa mutlak esige (217) dusup "gri"
+                              # = beton_blok sayiliyor, YANLIS YUK DOGRULANIYORDU.
 
 
 def color_class(rgb):
@@ -89,7 +94,10 @@ def detect(img_rgb, q, sites):
     hsv = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2HSV)
     H, S, V = hsv[..., 0].astype(np.int32), hsv[..., 1], hsv[..., 2]
     yellowish = (S >= SAT_COLOR) & (H >= 10) & (H <= 40)
-    mask = ((V >= BRIGHT_V) & ~yellowish).astype(np.uint8) * 255
+    # Karanlik sahnede (Gazebo: zemin V~42, beton blok ~90) sabit esik beton blogu kaciriyordu: esik sahnenin
+    # (cogunlukla zemin) medyan parlakliginin 1.6 kati, en fazla BRIGHT_V. Aydinlik sahnede davranis ayni.
+    bright = max(BRIGHT_MIN_V, min(BRIGHT_V, BRIGHT_REL * float(np.median(V[~yellowish]))))
+    mask = ((V >= bright) & ~yellowish).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
 
