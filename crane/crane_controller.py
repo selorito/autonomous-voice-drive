@@ -306,7 +306,13 @@ class CraneController(Node):
         return self.get_clock().now().nanoseconds / 1e9
 
     def say(self, text, warn=False):
-        (self.get_logger().warn if warn else self.get_logger().info)(text)
+        # Iki ayri satir SART: rclpy ayni cagri yerinden farkli seviyede log atilinca ValueError firlatir
+        # ("Logger severity cannot be changed between calls") -> ilk uyarida (BUSY, COLLISION, VISION_MISMATCH)
+        # controller cokuyordu. Gazebo denemesinde bulundu; tests/ros_stubs.py ayni kurali uygular.
+        if warn:
+            self.get_logger().warning(text)
+        else:
+            self.get_logger().info(text)
         self.status_pub.publish(String(data=text))
 
     def publish_joints(self):

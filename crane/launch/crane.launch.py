@@ -27,6 +27,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("vision", default_value="true", description="kanca kamerasi goruntu isleme"),
         SetEnvironmentVariable("GAZEBO_MODEL_DATABASE_URI", ""),   # internetten model indirmeye calismasin
+        # Wayland oturumunda gzclient "Unable to create the rendering window" ile cokuyor; Qt'yi X11'e zorla
+        SetEnvironmentVariable("QT_QPA_PLATFORM", "xcb"),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(gazebo_ros, "launch", "gzserver.launch.py")),

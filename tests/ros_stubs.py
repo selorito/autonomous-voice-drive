@@ -93,19 +93,32 @@ class _Client:
 
 
 class _Logger:
+    """rclpy kurali: ayni cagri yerinden (dosya + satir) farkli seviyede log -> ValueError. Gercek rclpy gibi."""
+
+    severity_at = {}                     # rclpy gibi global: (dosya, satir) -> ilk kullanilan seviye
+
     def __init__(self, node):
         self.node = node
 
+    def _log(self, level, text):
+        import inspect
+        f = inspect.currentframe().f_back.f_back
+        site = (f.f_code.co_filename, f.f_lineno)
+        if self.severity_at.setdefault(site, level) != level:
+            raise ValueError("Logger severity cannot be changed between calls.")
+        self.node.log.append((level, text))
+
     def info(self, text):
-        self.node.log.append(("info", text))
+        self._log("info", text)
 
     def warn(self, text):
-        self.node.log.append(("warn", text))
+        self._log("warn", text)
 
-    warning = warn
+    def warning(self, text):
+        self._log("warn", text)
 
     def error(self, text):
-        self.node.log.append(("error", text))
+        self._log("error", text)
 
 
 class Node:
