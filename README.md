@@ -1,189 +1,202 @@
-# Autonomous Voice Drive
+# Toros — voice-controlled truck crane over CAN
 
-A ROS2 prototype for controlling an autonomous vehicle with **Turkish voice commands**, running **fully offline**.
-Speech recognition is done with Whisper (faster-whisper); simulation uses Gazebo + TurtleBot3.
+[![ci](https://github.com/selorito/autonomous-voice-drive/actions/workflows/ci.yml/badge.svg)](https://github.com/selorito/autonomous-voice-drive/actions/workflows/ci.yml)
+
+An MPG-style **truck-mounted telescopic crane** in Gazebo, commanded with **Turkish speech**, fully **offline**.
+The voice module is an ECU on a CAN bus; the crane only moves through CAN frames defined in a DBC file.
+
+"**Toros**, kırmızı kasayı sevkiyata taşı." → "Kırmızı kasa, sevkiyata. Onay?" → "Evet." → the crane drives,
+sets the load on its own truck bed, drives again, lifts it off and places it — avoiding a light pole on the way.
+"**Dur!**" at any moment stops it in ~0.2 s.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  mic[Microphone 32 ms chunks] --> vad[Silero VAD + level gate]
+  mic --> fast["Vosk small-tr<br/>grammar from sites.yaml<br/>(fast path, own thread)"]
+  vad --> wh["Whisper small int8<br/>separate process,<br/>speculative decode"]
+  fast -- '"dur" → ESTOP immediately' --> can
+  fast --> dec{"decide()<br/>two independent checks"}
+  wh --> dec
+  dec -- "CRANE_CMD 0x100" --> can[(vcan0<br/>crane.dbc)]
+  dec <-. "short question / beep / answer" .-> tts[TTS + barge-in]
+  can --> ecu["can_bridge = Crane ECU<br/>dead-man heartbeat, FAULT, counter"]
+  ecu --> ctrl["crane_controller<br/>planner + IK + collision (EDF)"]
+  ctrl --> gz[Gazebo Classic 11]
+  cam[Hook camera] --> vis[vision_core] --> ctrl
 ```
-Microphone ──► voice_node ──/voice/command──► motion_node ──/cmd_vel──► TurtleBot3 (Gazebo)
-              (Whisper + command matching)    (motion + safety)
-```
 
-- **voice_node**: Records with push-to-talk (Enter), transcribes with Whisper, and maps the text to a command.
-  If no command matches, **nothing is sent to the vehicle**.
-- **motion_node**: Converts commands into velocity messages. Publishes continuously at 10 Hz, runs a watchdog, and stops the vehicle on shutdown.
-
-Splitting the system into two nodes keeps speech recognition (~1 s per utterance) from blocking the motion control loop.
-
-## Listening modes
-
-Both remotes (`voice_node.py` for the TurtleBot, `crane/voice_crane.py` for the crane) share `audio_listener.py`:
-
-- **Continuous (default)**: the microphone streams in 32 ms chunks into Silero VAD (the ONNX model bundled with
-  faster-whisper, run statefully chunk by chunk, ~0.3 ms per chunk). Each detected utterance goes to Whisper.
-- **Wake word**: a command must start with the wake word: "**Robot**, atölyeye git" / "**Toros**, kırmızı kasayı depoya taşı" (the crane is named Toros).
-  Saying only the wake word arms the next sentence for 6 s. Talking about the system ("mesela kırmızı kasayı
-  depoya taşı dersem…") does not trigger it.
-- **STOP bypasses the wake word**: "dur" is always accepted.
-- **Spoken confirmation (crane)**: load movements are confirmed by voice via offline Piper TTS:
-  "Kırmızı kasa depo alanına taşınacak. Onaylıyor musun?" → "evet" runs it; "hayır" or 5 s of silence cancels;
-  "dur" triggers an emergency stop. The microphone is paused while the system speaks so it never hears itself.
-  Voice: all ~66 phrases the crane can say are pre-rendered once with a natural neural voice
-  (`pip install edge-tts && python3 crane/gen_phrases.py`, needs internet once) and played offline at runtime;
-  Piper TTS (`tr_TR-dfki-medium`) is the offline fallback for anything not pre-rendered.
-- `--ptt`: push-to-talk fallback (Enter → speak → Enter), no wake word. `--text` (crane): type sentences.
-
-## Commands
-
-| Command | Example utterance (Turkish) | Behavior |
+| Part | File | What it does |
 |---|---|---|
-| FORWARD | "ileri git", "ilerle" (go forward) | Move forward at 0.2 m/s |
-| BACKWARD | "geri git", "geriye gidin" (go back) | Move backward at 0.2 m/s |
-| LEFT / RIGHT | "sola dön", "sağa dön" (turn left / right) | Turn ~90° in place |
-| STOP | "dur", "stop" | Stop immediately |
-| GOTO | "atölyeye git", "kırmızıya git", "merkeze dön" (go to the workshop / red / back to base) | Navigate to a named location |
+| Listening | `audio_listener.py` | Silero VAD in 32 ms chunks, segmenter (500 ms end-of-speech), level gate against background babble, wake word gate |
+| Fast path | `crane/fast_asr.py` | Vosk with a grammar generated from `sites.yaml` (Turkish case suffixes); sends ESTOP the moment "dur" is heard, also while the crane is talking |
+| Verification | `crane/voice_crane.py` | Whisper small (greedy, own process) starts 200 ms into the silence; result reused if speech did not resume |
+| Decision | `crane/hybrid.py` | Pure `decide(vosk, whisper)`: STOP from either; motion needs both recognizers to agree, or one recognizer plus the operator's spoken "evet" |
+| Commands | `crane/crane_commands.py` | Fuzzy Turkish parsing: suffixes, consonant softening, negation, ambiguity, required verb |
+| Bus | `crane/can/crane.dbc`, `can_bridge.py` | ESTOP 0x010 (lowest ID = highest priority), command, ACK with reason, status, joints, heartbeats |
+| Planner | `crane/crane_controller.py` | drive → outriggers → pick (camera check) → truck bed → drive → place; every motion collision-checked |
+| Collision | `crane/collision.py`, `obstacles.py` | Euclidean distance field + capsule model of boom and rope/load |
+| Vision | `crane/vision_core.py` | Hook camera: segmentation, colour classes relative to local ground (shadow-robust), pixel → yard coordinates |
 
-Named locations are defined per world in `worlds/demo_locations.yaml` (name → coordinates + spoken aliases).
-Turkish suffixes are handled automatically ("depo" → "depoya", "atölye" → "atölyesine").
-A movement verb is required, so "atölye nerede?" (*where is the workshop?*) does not move the vehicle.
+## Safety rules (each one has a test)
 
-## Safety rules
+| # | Rule | Where | Test |
+|---|---|---|---|
+| 1 | "dur" needs no wake word, always wins; ESTOP is the lowest CAN ID | `parse`, `fast_asr`, `decide`, DBC | `test_core`, `test_hybrid`, `test_bargein` |
+| 2 | Negated ("sakın taşıma") or ambiguous (two loads/areas) sentences never move the crane | `parse`, `decide` | `test_core::test_parse_no_motion`, `test_hybrid` |
+| 3 | Not understood → nothing on CAN; motion needs **two independent checks** | `decide` | `test_hybrid::test_two_independent_checks` |
+| 4 | Voice heartbeat lost 1 s → crane stops; controller silent 2 s → FAULT | `can_bridge` | — (Gazebo run) |
+| 5 | The crane never drives with a load on the hook: it uses its own truck bed | `Plan.deliver` | `test_controller::test_move_via_truck_deck...` |
+| 6 | Wrong load under the hook camera → task stops (`VISION_MISMATCH`) | `check_verify` | `test_controller::test_wrong_load_under_hook_stops_task` |
+| + | Motion that would hit a building/pole/container is re-planned or rejected (`COLLISION`) | `Plan.move` | `test_collision`, `test_controller` |
+| + | The crane does not stop itself when it says "Durduruldu." (self-echo rule) | `FastPath` | `test_bargein` |
 
-- **STOP has priority**: If "dur" appears anywhere in the sentence, the vehicle stops.
-- **Negation**: "Sakın ileri gitme" (*don't go forward*) does not move the vehicle.
-- **Ambiguity rejection**: A sentence containing more than one different command is ignored.
-- **Watchdog**: The vehicle stops if no new command arrives for 15 s (GOTO uses a distance-based timeout instead).
-- **Lidar obstacle stop**: The vehicle stops (and refuses new commands) if an obstacle is within 0.5 m in its direction of travel.
-- **Fail-safe**: No lidar data for 1 s, or no odometry during GOTO, means no motion.
-- **Offline**: No internet connection required.
+## Latency: measured, bottleneck found, fixed
 
-## Installation (Ubuntu 22.04 + ROS2 Humble)
+Every voice command is time-stamped stage by stage (`--latency-log`), and `crane/bench_latency.py` replays the
+same recordings in real time through the real code path. All numbers below come from that bench
+(synthetic Turkish test set, CPU i9-13900H, fake crane on a virtual CAN bus).
+
+**Bottleneck.** The 600 ms end-of-speech wait was not the problem. Whisper's *temperature fallback* was:
+the vocabulary hint in `initial_prompt` leaked into short or noisy audio ("iptal iptal iptal…"), Whisper saw a
+repetition and re-decoded the same audio up to five more times with beam 5 — **20–30 s per command**. The same
+leak turned "Toros." into "iptal, dur, dur" (a false ESTOP) and, in noise, "kırmızı kasa nerede?" into
+"kırmızı kasayı depoya taşı" (a false *motion*). Fix: greedy decoding without fallback, Whisper in its own
+process, speculative decoding during the silence, a prompt that lists only names, and a Vosk fast path.
+
+| Metric | Target | Before | After |
+|---|---|---|---|
+| End of speech → command on CAN (no confirmation) | p50 ≈ 1 s | p50 17.7 s, p95 28.4 s | p50 1.0 s, p95 1.35 s ¹ |
+| "dur" → ESTOP 0x010 | p95 ≤ 0.4 s | p50 1.9 s, p95 21.6 s | Vosk path p50 0.19 s, p95 0.20 s; 36/40 STOPs ≤ 0.4 s ² |
+| Confirmed motion: end of command → question starts | — | ~2 s + Whisper | p50 0.48 s |
+| "evet"/"hayır" answer recognised | — | p50 1.9 s | p50 0.48 s |
+| Missed STOP (clean set) | 0 | 1 | 0 / 46 |
+| False action (any condition) | 0 | 0 | 0 |
+
+¹ Measured with the CPU at full clock, before the "two independent checks" rule (which adds no latency when both
+recognizers agree). Gazebo running on the same laptop is still to be measured (`--can`).
+² The other 4 are recovered by Whisper 2–5 s later (Vosk missed a very short or noisy "dur"): never missed,
+but late. Whisper base instead of small was measured too: STOP p95 0.26 s, but 8 STOPs missed entirely and
+accuracy 68 % instead of 85 %, so small stays the default.
+
+Male voices matter most for this crane's operators, so they are reported separately:
+
+| Clean set | n | accuracy | false action | missed STOP | false STOP | ESTOP p50 |
+|---|---|---|---|---|---|---|
+| male (Ahmet, edge-tts) | 57 | 81 % | 0 | 0 / 16 | 0 | 197 ms |
+| male (Piper) | 31 | 77 % | 0 | 0 / 6 | 0 | 228 ms |
+| female (Emel, edge-tts) | 117 | 88 % | 0 | 0 / 24 | 0 | 191 ms |
+
+The remaining errors are almost all *refusals* ("Anlaşılmadı."), the safe side: Whisper writes "aleve" for
+"al", or the two recognizers disagree and nothing is sent.
+
+### Noise robustness
+
+Noise is mixed at bench time with a fixed seed (`tests/audio/noise.py`): engine/hydraulic hum, babble of other
+people talking, a reversing beeper.
+
+70 files per condition (fixed sample), no confirmation step, accuracy-only mode:
+
+| Noise | accuracy | false action | missed STOP | false STOP | male (Ahmet) accuracy |
+|---|---|---|---|---|---|
+| clean (all 205) | 84 % | 0 | 0 / 46 | 0 | 81 % |
+| engine 20 dB | 66 % | 0 | 3 / 16 | 0 | 56 % |
+| engine 10 dB | 59 % | 0 | 6 / 16 | 0 | 56 % |
+| engine 5 dB | 56 % | 0 | 5 / 16 | 1 | 44 % |
+| babble 20 dB | 63 % | 0 | 6 / 16 | 0 | 56 % |
+| babble 10 dB | 41 % | 0 | 11 / 16 | 0 | 25 % |
+| beeper 10 dB | 59 % | 0 | 5 / 16 | 0 | 50 % |
+| beeper 5 dB | 57 % | 0 | 4 / 16 | 0 | 50 % |
+
+What changed with this round of fixes (same conditions, before → after): false actions 2 → 0 (both at engine
+5 dB, see the bottleneck story above); babble 20 dB accuracy 25 % → 63 % and missed STOP 14/15 → 6/16 thanks to
+the level gate (background talk had kept the VAD open until the 8 s limit). Accuracy under engine/beeper noise
+went down (e.g. engine 10 dB 75 % → 59 %): with the two-checks rule an unconfirmed command that only Whisper
+understood is now refused instead of executed. With spoken confirmation those commands are asked, not refused.
+
+**Open issue — STOP in noise.** Below ~20 dB SNR the Vosk small model rarely hears a short "dur", and Whisper
+mangles it; 20–35 % of STOPs are missed in noise (none in clean audio). On a real crane the physical emergency
+stop stays the primary stop; for voice the next steps are a dedicated keyword spotter trained on site noise and
+a close-talking headset microphone (an SNR gain that matters more than any model change).
+
+## Collision checking (EDF + capsules)
+
+Following Ecker et al. 2025 (*Efficient Collision Detection for Long and Slender Robotic Links in Euclidean
+Distance Fields*, forestry crane): static obstacles from `sites.yaml` are rasterised once into a 0.25 m voxel grid
+and turned into a Euclidean distance field (`scipy.ndimage.distance_transform_edt`, cached as `.npy`). The boom
+(pivot → tip, r = 0.35 m) and the rope with its load (tip → load bottom, r = half the load diagonal) are capsules
+sampled along their axis with trilinear lookups. Loads on the yard move, so they are checked analytically.
+
+Every planned motion is sampled at 20–50 poses. On a hit the planner tries, in order: turn the other way round,
+raise the load (boom to 70°) and turn, park the truck ±2.5/4 m further along the road. If nothing works:
+`COLLISION` on CAN (ACK value 10), spoken "Bu hareket bir engele çarpar, yapılmadı." and a red sphere in Gazebo
+at the contact point.
+
+This found a real bug: the main demo task (*red crate → shipping*) swung the boom through the light pole at
+x = 32 m. The planner now parks 4 m off and turns the other way. No standard task is rejected.
+
+| Method | One boom capsule (41 points) | One motion (~1700 points) | Scaling |
+|---|---|---|---|
+| EDF + capsules | 93 µs | 3.6 ms | independent of the number of obstacles |
+| Sphere decomposition (analytic) | – | 114 ms | spheres × 72 primitives |
+
+Same verdict on 40/40 random motions; the EDF missed no collision (it is conservative by half a voxel diagonal).
+`python3 crane/bench_collision.py` reproduces the table.
+
+## Run it
+
+Ubuntu 22.04, ROS 2 Humble, Gazebo Classic 11.
 
 ```bash
-sudo apt install ros-humble-gazebo-ros-pkgs ros-humble-turtlebot3 ros-humble-turtlebot3-simulations libportaudio2
+sudo apt install ros-humble-gazebo-ros-pkgs libportaudio2 can-utils
 pip install -r requirements.txt
-export TURTLEBOT3_MODEL=burger
-```
-
-Fast recognition path for the crane (Vosk Turkish small model, ~57 MB, not tracked by git):
-
-```bash
+# fast path model (~57 MB, not in git)
 mkdir -p models && cd models
 wget https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip
 unzip vosk-model-small-tr-0.3.zip && rm vosk-model-small-tr-0.3.zip && cd ..
+
+python3 crane/gen_world.py          # after changing sites.yaml or geometry
+./crane/start_demo.sh               # vcan0 + Gazebo + controller + vision + Crane ECU
+python3 crane/voice_crane.py        # "Toros, kırmızı kasayı sevkiyata taşı."  (--text: type instead)
+candump vcan0 | python3 -m cantools decode crane/can/crane.dbc
 ```
 
-## Usage
+Demo day runbook: [DEMO.md](DEMO.md). Optional echo cancellation for loudspeaker demos:
+`./scripts/echo_cancel.sh on|off` (a headset or lapel mic is the main fix).
+
+## Tests and benchmarks
 
 ```bash
-# Terminal 1: Gazebo demo scene + TurtleBot3 + motion_node
-ros2 launch launch/demo.launch.py
-# Terminal 2: voice control (push-to-talk needs keyboard input, so it runs separately)
-python3 voice_node.py
+pytest -q                                            # ~150 tests, < 60 s, no ROS needed (ROS stubs)
+python3 crane/bench_latency.py --latency-log out.csv && python3 report.py out.csv
+python3 crane/bench_latency.py --fast --noise motor:10,babble:10 --results r.csv && python3 report.py r.csv
+python3 crane/bench_collision.py
+python3 scripts/record_my_voice.py --speaker <name>  # record 30 real phrases into tests/audio
 ```
 
-The demo scene (`worlds/demo.world`) places a colored marker 4 m away in each direction
-(front: red = workshop, left: blue = depot, right: green = hangar, back: yellow = gate) plus orange barrels as obstacles.
-A barrel deliberately blocks the straight path to the hangar: the straight-line GOTO controller stops in front of it,
-which demonstrates the safety layer and motivates map-based navigation (Nav2) as the next step.
-
-## Evaluation
-
-```bash
-python3 collect_test.py --speaker <name> --noise <quiet|music|...>   # guided recording session
-python3 report.py                                                     # accuracy, false actions, missed STOPs, latency
-```
-
-`whisper_test.py`: Tests speech recognition and command matching without ROS.
-
-## Crane simulation (`crane/`)
-
-An MPG-style **truck-mounted telescopic crane** on a 110 × 80 m industrial yard: a central road, four work
-areas (stock, workshop, depot, shipping) about 60 m apart, four loads, buildings, an arched hangar,
-container stacks, light poles, trees and a fence.
-
-- **Mobile truck**: the crane drives along the road between areas. Before driving it raises the hook, stows the
-  boom and retracts the outriggers; on arrival it deploys the outriggers. The wheels roll with the distance driven.
-- **Truck-bed transfer**: a crane never drives with a load hanging from the hook. If the target area is out of
-  reach, the load is set on the truck bed, carried there, and lifted off again.
-- **Joints**: slew (360°), luff (0–75°), telescope (7.6–13.6 m), hoist (0.8–12 m). The sheave counter-rotates
-  with the boom so the rope always hangs vertically.
-- **Kinematics** (`crane_geometry.py`): closed-form IK puts the boom tip above any target; joints move
-  together with per-joint speed limits and smooth start/stop. `CRANE_SPEED` (default 2) scales all speeds.
-- **Single source of truth**: `gen_world.py` builds `worlds/crane_site.world` from `crane_geometry.py` + `sites.yaml`,
-  and the controller and vision node use the same files.
-
-### Hook camera and vision (`vision_node.py`, `vision_core.py`)
-
-A camera on the boom tip looks straight down, the way real crane operators get a "hook view".
-Before every pick the controller asks the camera to confirm the load:
-
-1. **Segmentation**: loads are bright, the ground (asphalt/concrete) is dark; yellow paint, the yellow crane and
-   the hook are excluded by hue.
-2. **Filtering**: contour area must match the expected size of a load at the current camera height; shape must be
-   rectangular (aspect ratio, fill ratio); blobs touching the image border are ignored.
-3. **Classification**: saturated → hue (red / blue); unsaturated → brightness *relative to the surrounding ground*
-   (white crate vs. grey concrete block), so a shadow from the boom does not change the answer.
-4. **Localization**: pixel → yard coordinates from camera height, slew angle and field of view (pinhole model),
-   accounting for whether the load sits on the ground or on the truck bed.
-
-Result: "camera: kirmizi_kasa confirmed (offset 0.02 m)". If a **different** load is under the hook, the task is
-stopped. If vision is not running, the check is skipped with a warning. Synthetic test: 72/72 scenarios
-(every area, every load, sun / full / partial shadow, truck bed), mean position error 1.3 cm.
-
-```bash
-ros2 launch crane/launch/crane.launch.py              # Gazebo + controller + vision ("Kanca kamerasi" window)
-ros2 launch crane/launch/crane.launch.py vision:=false
-ros2 topic pub --once /crane/command std_msgs/msg/String "{data: 'MOVE kirmizi_kasa depo'}"
-ros2 topic echo /crane/status
-ros2 topic echo /crane/vision                          # detections as JSON
-```
-
-Commands: `MOVE <load> <area>`, `PICK <load>`, `PLACE <area>`, `HOME`, `STOP`.
-Unknown loads/areas, full areas, a busy crane and unreachable targets are rejected with a reason.
-
-### Voice control over CAN bus
-
-The crane is commanded the way real cranes are: over a CAN bus. The voice module is a "Voice ECU"
-on the bus; `can_bridge.py` is the "Crane ECU" that forwards commands to the controller.
-
-```
-voice_crane.py (Voice ECU) ──vcan0──► can_bridge.py (Crane ECU) ──ROS──► crane_controller ──► Gazebo
-```
-
-Messages are defined in `crane/can/crane.dbc` (standard DBC format):
-
-| ID | Message | From | Purpose |
-|---|---|---|---|
-| 0x010 | ESTOP | Voice | Emergency stop. Lowest ID = highest bus priority (CAN arbitration). |
-| 0x100 | CRANE_CMD | Voice | MOVE / PICK / PLACE / HOME + load id + area id + rolling counter |
-| 0x200 | CRANE_STATUS | Crane | IDLE / BUSY / STOPPED / FAULT, load on hook (10 Hz) |
-| 0x201 | CRANE_ACK | Crane | Result for every command (OK, BUSY, AREA_FULL, ...) |
-| 0x300 | CRANE_JOINTS | Crane | Slew, luff, telescope, hoist telemetry (10 Hz) |
-| 0x710 / 0x720 | HEARTBEAT | both | Voice ECU 10 Hz, Crane ECU 1 Hz |
-
-Safety on the bus: a repeated counter is ignored (DUPLICATE); if the Voice ECU heartbeat stops for 1 s
-while a CAN-started task is running, the crane stops (dead-man).
-
-Spoken commands (Turkish): "kırmızı kasayı depoya taşı" (MOVE), "beton bloğu al" (PICK),
-"atölyeye bırak" (PLACE), "vinci topla" (HOME), "dur" (ESTOP). Suffixes such as "bloğu" and
-source/target forms ("stoktan … depoya") are handled; a verb is required.
-
-```bash
-python3 crane/gen_world.py                                        # after changing sites.yaml / geometry
-./crane/start_demo.sh                                             # clean start: vcan0 + Gazebo + controller + vision + Crane ECU
-python3 crane/voice_crane.py                                      # "Toros, ..." (or --ptt / --text)
-candump vcan0 | python3 -m cantools decode crane/can/crane.dbc    # live decoded bus traffic
-```
+Test audio: `tests/audio/make_synthetic.py` (Piper) and `tests/audio/make_edge.py` (edge-tts neural voices,
+3 speaking rates). Real recordings from `record_my_voice.py` go into the same manifest and the same report.
 
 ## Roadmap
 
-- Boom/load collision checking against buildings and other loads (e.g. distance fields for slender links)
-- Learned detector (YOLO) instead of color rules, for real camera images
-- Fine-tune Whisper on vehicle/engine noise
-- Speaker verification so only authorized operators are accepted
-- ASR-independent keyword spotting for STOP
-- Map-based navigation around obstacles with Nav2 (SLAM + path planning)
-- Closed-loop turn control using `/odom`
-- Port to embedded hardware such as Jetson
+- Real recordings from several operators (male voices first) and real engine noise; the synthetic set is a proxy
+- Fine-tune Whisper and the Vosk acoustic model on site noise; a dedicated keyword spotter for "dur"
+- Real CAN hardware (PCAN-USB) instead of vcan0; J1939-style addressing
+- Port to Jetson (Whisper on GPU) so speech does not compete with the simulator for CPU
+- Speaker verification: only authorised operators can command the crane
+- Swept-volume collision checks for the truck body and moving loads; learned load detector instead of colour rules
+
+---
+
+## Earlier demo: voice-driven TurtleBot (frozen)
+
+`voice_node.py` + `motion_node.py` drive a TurtleBot3 in Gazebo with Turkish commands (ileri git, sola dön,
+dur, atölyeye git), with a watchdog, a lidar obstacle stop and negation/ambiguity rejection.
+
+```bash
+export TURTLEBOT3_MODEL=burger
+ros2 launch launch/demo.launch.py
+python3 voice_node.py
+python3 collect_test.py --speaker <name> --noise <quiet|music>; python3 report.py
+```
