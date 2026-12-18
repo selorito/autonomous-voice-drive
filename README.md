@@ -1,6 +1,12 @@
 # Toros — voice-controlled truck crane over CAN
 
 [![ci](https://github.com/selorito/autonomous-voice-drive/actions/workflows/ci.yml/badge.svg)](https://github.com/selorito/autonomous-voice-drive/actions/workflows/ci.yml)
+![ROS 2 Humble](https://img.shields.io/badge/ROS%202-Humble-22314E?logo=ros&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)
+![ASR](https://img.shields.io/badge/ASR-Vosk%20%2B%20faster--whisper-412991)
+![Gazebo](https://img.shields.io/badge/Sim-Gazebo%2011-F58113)
+![CAN bus](https://img.shields.io/badge/CAN-DBC%20%2B%20vcan-0A7E8C)
+![Offline](https://img.shields.io/badge/Internet-not%20required-2EA44F)
 
 An MPG-style **truck-mounted telescopic crane** in Gazebo, commanded with **Turkish speech**, fully **offline**.
 The voice module is an ECU on a CAN bus; the crane only moves through CAN frames defined in a DBC file.
